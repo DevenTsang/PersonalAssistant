@@ -25,6 +25,7 @@ final class ProbeModel: ObservableObject {
     }
 
     func speechStart() async {
+        if aecRunning { aecStop() }
         await speech.start()
         asrRunning = true
     }
@@ -39,12 +40,13 @@ final class ProbeModel: ObservableObject {
     func ttsWrite(_ text: String) { tts.writeTest(text: text) }
 
     func aecStart() {
-        guard audio.start() else {
-            aecRunning = false
-            return
-        }
-        aecRunning = true
         Task {
+            if asrRunning { await speechStop() }
+            guard audio.start() else {
+                aecRunning = false
+                return
+            }
+            aecRunning = true
             try? await Task.sleep(for: .seconds(1.5))
             audio.playTone()
         }
