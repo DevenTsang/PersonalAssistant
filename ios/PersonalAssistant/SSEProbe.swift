@@ -11,9 +11,51 @@ final class SSEProbe {
         String(format: "%.2f", v)
     }
 
-    func run(baseURL: String, cookie: String, userId: String, message: String, sessionId: String?) async -> String? {
+    private func endpoint(_ baseURL: String, _ path: String) -> URL? {
         let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: trimmed + "/run_sse") else {
+        return URL(string: trimmed + path)
+    }
+
+    func createSession(baseURL: String, cookie: String, userId: String) async -> String? {
+        let encoded = userId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? userId
+        guard let url = endpoint(baseURL, "/apps/Personal_Assistant/users/\(encoded)/sessions") else {
+            log.log("SSE: invalid URL for create session")
+            return nil
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 30
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        req.httpBody = "{}".data(using: .utf8)
+        log.log("SSE: create session POST \(url.absoluteString)")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            log.log("SSE: create session HTTP \(status)")
+            if status == 401 {
+                log.log("SSE: 401 未登录或 session Cookie 已过期，请重新 Keycloak 登录")
+                return nil
+            }
+            guard status == 200 else {
+                log.log("SSE: create session failed \(String(data: data, encoding: .utf8)?.prefix(160) ?? "")")
+                return nil
+            }
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let id = obj["id"] as? String, !id.isEmpty else {
+                log.log("SSE: create session missing id")
+                return nil
+            }
+            log.log("SSE: created sessionId=\(id)")
+            return id
+        } catch {
+            log.log("SSE: create session error \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    func run(baseURL: String, cookie: String, userId: String, message: String, sessionId: String?) async -> String? {
+        guard let url = endpoint(baseURL, "/run_sse") else {
             log.log("SSE: invalid URL \(baseURL)")
             return sessionId
         }
@@ -21,40 +63,46 @@ final class SSEProbe {
             log.log("SSE: no session cookie, login with Keycloak first")
             return sessionId
         }
+        let uid = userId.trimmingCharacters(in: .whitespacesAndNewlines)
+        var currentSession = sessionId
+        if currentSession == nil || currentSession?.isEmpty == true {
+            guard let created = await createSession(baseURL: baseURL, cookie: cookie, userId: uid) else {
+                return currentSession
+            }
+            currentSession = created
+        }
+        guard let sid = currentSession else { return nil }
+
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 90
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         req.setValue(cookie, forHTTPHeaderField: "Cookie")
-        let uid = userId.trimmingCharacters(in: .whitespacesAndNewlines)
-        var body: [String: Any] = [
+        let body: [String: Any] = [
             "app_name": "Personal_Assistant",
             "user_id": uid,
+            "sessionId": sid,
             "new_message": [
                 "role": "user",
                 "parts": [["text": message]],
             ],
             "streaming": true,
         ]
-        if let sid = sessionId, !sid.isEmpty {
-            body["session_id"] = sid
-        }
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         let t0 = Date()
         var firstPartial: TimeInterval?
         var partialCount = 0
         var finalCount = 0
-        var currentSession = sessionId
-        log.log("SSE: POST \(url.absoluteString) user_id=\(uid) (session=\(sessionId?.isEmpty == false ? sessionId! : "null"))")
+        log.log("SSE: POST \(url.absoluteString) user_id=\(uid) sessionId=\(sid)")
 
         do {
             let (bytes, response) = try await URLSession.shared.bytes(for: req)
             if let http = response as? HTTPURLResponse {
                 log.log("SSE: HTTP \(http.statusCode)")
                 if http.statusCode == 401 {
-                    log.log("SSE: 401 未登录或 session 已过期，请重新 Keycloak 登录")
+                    log.log("SSE: 401 未登录或 session Cookie 已过期，请重新 Keycloak 登录")
                     return currentSession
                 }
                 if http.statusCode != 200 {
