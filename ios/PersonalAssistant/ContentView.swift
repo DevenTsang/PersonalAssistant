@@ -13,9 +13,9 @@ final class ProbeModel: ObservableObject {
     @Published var aecRunning = false
     @Published var sessionId = ""
 
-    func runSSE(baseURL: String, username: String, password: String, message: String) async {
+    func runSSE(baseURL: String, cookie: String, userId: String, message: String) async {
         sseBusy = true
-        let sid = await sse.run(baseURL: baseURL, username: username, password: password, message: message, sessionId: sessionId)
+        let sid = await sse.run(baseURL: baseURL, cookie: cookie, userId: userId, message: message, sessionId: sessionId)
         if let sid { sessionId = sid }
         sseBusy = false
     }
@@ -53,31 +53,48 @@ final class ProbeModel: ObservableObject {
 
 struct ContentView: View {
     @StateObject private var model = ProbeModel()
+    @StateObject private var auth = SessionAuth()
+    @State private var loginURL = "https://deventsang.dynv6.net:7902/login"
     @State private var baseURL = "https://deventsang.dynv6.net:7902"
-    @State private var username = "deven"
-    @State private var password = ""
+    @State private var userId = "user@mate.local"
     @State private var message = "你好，请用三句话介绍你自己。"
     @State private var ttsText = "你好，我是你的个人语音助手。"
+    @State private var showLogin = false
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("登录（Keycloak SSO）") {
+                    Text(auth.summary)
+                        .font(.caption)
+                        .foregroundStyle(auth.cookieHeader.isEmpty ? .secondary : .primary)
+                    HStack {
+                        Button("Keycloak 登录") { showLogin = true }
+                        Spacer()
+                        Button("清除 Cookie", role: .destructive) { auth.clear() }
+                            .disabled(auth.cookieHeader.isEmpty)
+                    }
+                    TextField("登录页 URL", text: $loginURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.caption)
+                }
+
                 Section("平台 /run_sse") {
                     TextField("Base URL", text: $baseURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    TextField("Basic 用户名", text: $username)
+                    TextField("user_id（Keycloak 用户邮箱）", text: $userId)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    SecureField("Basic 密码", text: $password)
                     TextField("消息", text: $message, axis: .vertical)
                     HStack {
                         Button(model.sseBusy ? "请求中..." : "SSE 测试") {
                             Task {
-                                await model.runSSE(baseURL: baseURL, username: username, password: password, message: message)
+                                await model.runSSE(baseURL: baseURL, cookie: auth.cookieHeader, userId: userId, message: message)
                             }
                         }
-                        .disabled(model.sseBusy || password.isEmpty)
+                        .disabled(model.sseBusy || auth.cookieHeader.isEmpty)
                         Spacer()
                         Text(model.sessionId.isEmpty ? "session: -" : "session: \(model.sessionId.prefix(8))…")
                             .font(.caption2)
@@ -138,6 +155,29 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("PA 探针 M0.1")
+            .sheet(isPresented: $showLogin) {
+                NavigationStack {
+                    WebLoginView(url: URL(string: loginURL) ?? URL(string: "https://deventsang.dynv6.net:7902/login")!) {
+                        Task { await auth.captureCookies() }
+                    }
+                    .ignoresSafeArea(edges: .bottom)
+                    .navigationTitle("Keycloak 登录")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") { showLogin = false }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") {
+                                Task {
+                                    await auth.captureCookies()
+                                    showLogin = false
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
