@@ -8,6 +8,7 @@ final class AudioProbe {
     private var running = false
     private var tapCount = 0
     private var lastLevelLog = Date.distantPast
+    private var configObserver: NSObjectProtocol?
     private let toneFormat = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
 
     init(log: ProbeLog) {
@@ -29,6 +30,13 @@ final class AudioProbe {
         }
         let outputs = session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
         log.log("AEC: route outputs=\(outputs)")
+        if let old = configObserver {
+            NotificationCenter.default.removeObserver(old)
+        }
+        configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.log.log("AEC: configuration change (running=\(self.running), engine.isRunning=\(self.engine.isRunning))")
+        }
 
         let input = engine.inputNode
         do {
@@ -63,7 +71,7 @@ final class AudioProbe {
         do {
             try engine.start()
             running = true
-            log.log("AEC: engine started (VPIO running, auto tone in 1.5s)")
+            log.log("AEC: engine started (VPIO running, auto tone in 1.5s), engine.isRunning=\(engine.isRunning)")
             return true
         } catch {
             log.log("AEC: engine start error \(error.localizedDescription)")
@@ -87,12 +95,21 @@ final class AudioProbe {
                 channel[i] = 0.3 * sin(2.0 * .pi * 440.0 * Float(i) / Float(sampleRate))
             }
         }
+        let playerOut = player.outputFormat(forBus: 0)
+        let mixerOut = engine.mainMixerNode.outputFormat(forBus: 0)
+        log.log("AEC: pre-play engine.isRunning=\(engine.isRunning) playerOut=\(playerOut.sampleRate)Hz/\(playerOut.channelCount)ch mixerOut=\(mixerOut.sampleRate)Hz/\(mixerOut.channelCount)ch")
+        player.volume = 1.0
+        engine.mainMixerNode.outputVolume = 1.0
         player.stop()
         player.scheduleBuffer(buffer, at: nil, options: [], completionHandler: { [weak self] in
             self?.log.log("AEC: tone finished")
         })
         player.play()
         log.log("AEC: playing 440Hz tone \(seconds)s, player.isPlaying=\(player.isPlaying)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self else { return }
+            self.log.log("AEC: +0.5s player.isPlaying=\(self.player.isPlaying) engine.isRunning=\(self.engine.isRunning)")
+        }
     }
 
     func stop() {
@@ -101,6 +118,10 @@ final class AudioProbe {
         player.stop()
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        if let observer = configObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configObserver = nil
+        }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         log.log("AEC: stopped")
     }
