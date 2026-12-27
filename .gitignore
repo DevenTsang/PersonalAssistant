@@ -1,0 +1,9 @@
+# Generated on-device models (fetched by scripts/fetch_models.sh)
+ios/PersonalAssistant/Resources/
+
+# Build outputs
+build/
+ios/build/
+ios/Support/Info.plist
+*.xcuserstate
+.DS_Store
