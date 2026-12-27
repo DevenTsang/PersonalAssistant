@@ -30,6 +30,7 @@ targets:
     info:
       path: Support/Info.plist
       properties:
+        CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         CFBundleDisplayName: PA 探针
         CFBundleShortVersionString: "1.0"
         CFBundleVersion: "1"
