@@ -12,6 +12,7 @@ final class AudioProbe {
     private var restarting = false
     private var restartAttempts = 0
     private var playerAttached = false
+    private var toneActive = false
     private let toneFormat = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
 
     init(log: ProbeLog) {
@@ -87,7 +88,7 @@ final class AudioProbe {
             guard now.timeIntervalSince(self.lastLevelLog) >= 0.25 else { return }
             self.lastLevelLog = now
             let db = self.rmsDb(buffer)
-            self.log.log(String(format: "AEC: in=%.1f dB playing=%@ taps=%d", db, self.player.isPlaying ? "Y" : "N", self.tapCount))
+            self.log.log(String(format: "AEC: in=%.1f dB playing=%@ taps=%d", db, self.toneActive ? "Y" : "N", self.tapCount))
         }
         log.log("AEC: \(logPrefix) graph input=\(inputFormat.sampleRate)Hz/\(inputFormat.channelCount)ch tone=\(toneFormat.sampleRate)Hz/\(toneFormat.channelCount)ch")
     }
@@ -146,20 +147,38 @@ final class AudioProbe {
         player.volume = 1.0
         engine.mainMixerNode.outputVolume = 1.0
         player.stop()
-        player.scheduleBuffer(buffer, at: nil, options: [], completionHandler: { [weak self] in
-            self?.log.log("AEC: tone finished")
-        })
+        toneActive = true
+        var loggedFinish = false
+        let finish: () -> Void = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, !loggedFinish else { return }
+                loggedFinish = true
+                self.toneActive = false
+                self.player.stop()
+                self.log.log(String(format: "AEC: tone finished after %.2fs", Date().timeIntervalSince(t0)))
+            }
+        }
+        let t0 = Date()
+        player.scheduleBuffer(buffer, at: nil, options: [], completionHandler: finish)
         player.play()
         log.log("AEC: playing 440Hz tone \(seconds)s, player.isPlaying=\(player.isPlaying)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 0.3) { [weak self] in
+            guard let self else { return }
+            if self.toneActive {
+                self.log.log("AEC: auto-stopping tone (timeout)")
+                finish()
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self else { return }
-            self.log.log("AEC: +0.5s player.isPlaying=\(self.player.isPlaying) engine.isRunning=\(self.engine.isRunning)")
+            self.log.log("AEC: +0.5s toneActive=\(self.toneActive) engine.isRunning=\(self.engine.isRunning)")
         }
     }
 
     func stop() {
         guard running else { return }
         running = false
+        toneActive = false
         player.stop()
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
