@@ -7,10 +7,14 @@ final class ProbeModel: ObservableObject {
     private lazy var speech = SpeechProbe(log: log)
     private lazy var tts = TTSProbe(log: log)
     private lazy var audio = AudioProbe(log: log)
+    private lazy var kws = KWSProbe(log: log)
+    private lazy var speaker = SpeakerProbe(log: log)
 
     @Published var sseBusy = false
     @Published var asrRunning = false
     @Published var aecRunning = false
+    @Published var kwsRunning = false
+    @Published var speakerBusy = false
     @Published var sessionId = ""
 
     func runSSE(baseURL: String, cookie: String, userId: String, message: String) async {
@@ -26,6 +30,7 @@ final class ProbeModel: ObservableObject {
 
     func speechStart() async {
         if aecRunning { aecStop() }
+        if kwsRunning { kws.stop(); kwsRunning = false }
         await speech.start()
         asrRunning = true
     }
@@ -42,6 +47,7 @@ final class ProbeModel: ObservableObject {
     func aecStart() {
         Task {
             if asrRunning { await speechStop() }
+            if kwsRunning { kws.stop(); kwsRunning = false }
             guard audio.start() else {
                 aecRunning = false
                 return
@@ -50,6 +56,39 @@ final class ProbeModel: ObservableObject {
             try? await Task.sleep(for: .seconds(1.5))
             audio.playTone()
         }
+    }
+
+    func toggleKWS() async {
+        if kwsRunning {
+            kws.stop()
+            kwsRunning = false
+            return
+        }
+        if aecRunning { aecStop() }
+        if asrRunning { await speechStop() }
+        if await kws.start() {
+            kwsRunning = true
+        }
+    }
+
+    func enrollSpeaker() async {
+        await prepareSpeaker()
+        speakerBusy = true
+        await speaker.enroll()
+        speakerBusy = false
+    }
+
+    func verifySpeaker() async {
+        await prepareSpeaker()
+        speakerBusy = true
+        await speaker.verify()
+        speakerBusy = false
+    }
+
+    private func prepareSpeaker() async {
+        if kwsRunning { kws.stop(); kwsRunning = false }
+        if aecRunning { aecStop() }
+        if asrRunning { await speechStop() }
     }
 
     func aecTone() { audio.playTone() }
@@ -153,8 +192,25 @@ struct ContentView: View {
                     }
                 }
 
-                Section("声纹 CAM++ (M0.2)") {
-                    Text("CAM++ / KWS 探针在 M0.2 接入 sherpa-onnx 后提供")
+                Section("唤醒 KWS (sherpa-onnx · 你好小助手)") {
+                    Text(model.kwsRunning ? "状态：监听中（说「你好小助手」）" : "状态：已停止")
+                        .font(.caption)
+                        .foregroundStyle(model.kwsRunning ? .primary : .secondary)
+                    Button(model.kwsRunning ? "停止唤醒监听" : "启动唤醒监听") {
+                        Task { await model.toggleKWS() }
+                    }
+                }
+
+                Section("声纹 CAM++ (sherpa-onnx)") {
+                    Button("注册机主（录 3s）") {
+                        Task { await model.enrollSpeaker() }
+                    }
+                    .disabled(model.speakerBusy)
+                    Button("比对机主（录 3s）") {
+                        Task { await model.verifySpeaker() }
+                    }
+                    .disabled(model.speakerBusy)
+                    Text("embedding 仅内存保存，不入库；先注册再比对")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
