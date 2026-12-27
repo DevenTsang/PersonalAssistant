@@ -148,6 +148,7 @@ final class AudioProbe {
         engine.mainMixerNode.outputVolume = 1.0
         player.stop()
         toneActive = true
+        let t0 = Date()
         var loggedFinish = false
         let finish: () -> Void = { [weak self] in
             DispatchQueue.main.async {
@@ -158,7 +159,6 @@ final class AudioProbe {
                 self.log.log(String(format: "AEC: tone finished after %.2fs", Date().timeIntervalSince(t0)))
             }
         }
-        let t0 = Date()
         player.scheduleBuffer(buffer, at: nil, options: [], completionHandler: finish)
         player.play()
         log.log("AEC: playing 440Hz tone \(seconds)s, player.isPlaying=\(player.isPlaying)")
