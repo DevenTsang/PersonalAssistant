@@ -132,6 +132,9 @@ struct ContentView: View {
                 }
 
                 Section("音频会话 / AEC (VPIO)") {
+                    Text(model.aecRunning ? "状态：运行中（不要点停止，直接点播放测试音）" : "状态：已停止")
+                        .font(.caption)
+                        .foregroundStyle(model.aecRunning ? .primary : .secondary)
                     HStack {
                         if model.aecRunning {
                             Button("停止 AEC", role: .destructive) { model.aecStop() }
