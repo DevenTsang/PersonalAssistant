@@ -11,10 +11,14 @@ final class SSEProbe {
         String(format: "%.2f", v)
     }
 
-    func run(baseURL: String, username: String, password: String, message: String, sessionId: String?) async -> String? {
+    func run(baseURL: String, cookie: String, userId: String, message: String, sessionId: String?) async -> String? {
         let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: trimmed + "/run_sse") else {
             log.log("SSE: invalid URL \(baseURL)")
+            return sessionId
+        }
+        guard !cookie.isEmpty else {
+            log.log("SSE: no session cookie, login with Keycloak first")
             return sessionId
         }
         var req = URLRequest(url: url)
@@ -22,11 +26,11 @@ final class SSEProbe {
         req.timeoutInterval = 90
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        let basic = Data("\(username):\(password)".utf8).base64EncodedString()
-        req.setValue("Basic \(basic)", forHTTPHeaderField: "Authorization")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        let uid = userId.trimmingCharacters(in: .whitespacesAndNewlines)
         var body: [String: Any] = [
             "app_name": "Personal_Assistant",
-            "user_id": "deven",
+            "user_id": uid,
             "new_message": [
                 "role": "user",
                 "parts": [["text": message]],
@@ -43,12 +47,16 @@ final class SSEProbe {
         var partialCount = 0
         var finalCount = 0
         var currentSession = sessionId
-        log.log("SSE: POST \(url.absoluteString) (session=\(sessionId?.isEmpty == false ? sessionId! : "null"))")
+        log.log("SSE: POST \(url.absoluteString) user_id=\(uid) (session=\(sessionId?.isEmpty == false ? sessionId! : "null"))")
 
         do {
             let (bytes, response) = try await URLSession.shared.bytes(for: req)
             if let http = response as? HTTPURLResponse {
                 log.log("SSE: HTTP \(http.statusCode)")
+                if http.statusCode == 401 {
+                    log.log("SSE: 401 未登录或 session 已过期，请重新 Keycloak 登录")
+                    return currentSession
+                }
                 if http.statusCode != 200 {
                     log.log("SSE: non-200, stop")
                     return currentSession
@@ -78,7 +86,6 @@ final class SSEProbe {
                         }
                     }
                 }
-                // tool events
                 if let calls = obj["functionCall"] as? [String: Any], let name = calls["name"] as? String {
                     log.log("SSE: functionCall \(name)")
                 }
