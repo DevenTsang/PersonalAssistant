@@ -39,8 +39,15 @@ final class ProbeModel: ObservableObject {
     func ttsWrite(_ text: String) { tts.writeTest(text: text) }
 
     func aecStart() {
-        audio.start()
+        guard audio.start() else {
+            aecRunning = false
+            return
+        }
         aecRunning = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            audio.playTone()
+        }
     }
 
     func aecTone() { audio.playTone() }
@@ -132,18 +139,15 @@ struct ContentView: View {
                 }
 
                 Section("音频会话 / AEC (VPIO)") {
-                    Text(model.aecRunning ? "状态：运行中（不要点停止，直接点播放测试音）" : "状态：已停止")
+                    Text(model.aecRunning ? "状态：运行中（点启动后 1.5s 自动播放 3s 测试音）" : "状态：已停止")
                         .font(.caption)
                         .foregroundStyle(model.aecRunning ? .primary : .secondary)
-                    HStack {
-                        if model.aecRunning {
-                            Button("停止 AEC", role: .destructive) { model.aecStop() }
-                        } else {
-                            Button("启动 VPIO") { model.aecStart() }
-                        }
-                        Spacer()
-                        Button("播放 440Hz 测试音") { model.aecTone() }
-                            .disabled(!model.aecRunning)
+                    Button("启动 VPIO 并播放测试音") { model.aecStart() }
+                        .disabled(model.aecRunning)
+                    Button("再播放一次 440Hz 测试音") { model.aecTone() }
+                        .disabled(!model.aecRunning)
+                    if model.aecRunning {
+                        Button("停止 AEC", role: .destructive) { model.aecStop() }
                     }
                 }
 
