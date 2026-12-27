@@ -14,10 +14,10 @@ final class AudioProbe {
         self.log = log
     }
 
-    func start() {
+    func start() -> Bool {
         guard !running else {
             log.log("AEC: already running")
-            return
+            return true
         }
         let session = AVAudioSession.sharedInstance()
         do {
@@ -25,8 +25,10 @@ final class AudioProbe {
             try session.setActive(true)
         } catch {
             log.log("AEC: session error \(error.localizedDescription)")
-            return
+            return false
         }
+        let outputs = session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+        log.log("AEC: route outputs=\(outputs)")
 
         let input = engine.inputNode
         do {
@@ -61,10 +63,12 @@ final class AudioProbe {
         do {
             try engine.start()
             running = true
-            log.log("AEC: engine started (VPIO running, now press 440Hz tone)")
+            log.log("AEC: engine started (VPIO running, auto tone in 1.5s)")
+            return true
         } catch {
             log.log("AEC: engine start error \(error.localizedDescription)")
             input.removeTap(onBus: 0)
+            return false
         }
     }
 
