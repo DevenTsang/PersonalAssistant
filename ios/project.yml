@@ -23,8 +23,8 @@ targets:
     sources:
       - path: PersonalAssistant
         excludes:
-          - Resources
-      - path: PersonalAssistant/Resources
+          - Models
+      - path: PersonalAssistant/Models
         type: folder
         buildPhase: resources
     info:

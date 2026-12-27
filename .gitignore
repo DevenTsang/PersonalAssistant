@@ -1,5 +1,5 @@
 # Generated on-device models (fetched by scripts/fetch_models.sh)
-ios/PersonalAssistant/Resources/
+ios/PersonalAssistant/Models/
 
 # Build outputs
 build/

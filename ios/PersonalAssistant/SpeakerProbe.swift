@@ -18,8 +18,8 @@ final class SpeakerProbe {
 
     private func loadExtractor() -> Bool {
         if extractor != nil { return true }
-        guard let base = Bundle.main.resourceURL?.appendingPathComponent("Resources/models/campplus") else {
-            log.log("SPK: bundle Resources/models/campplus missing")
+        guard let base = Bundle.main.resourceURL?.appendingPathComponent("Models/campplus") else {
+            log.log("SPK: bundle Models/campplus missing")
             return false
         }
         let modelPath = base.appendingPathComponent("campplus_zh_en_advanced.onnx").path

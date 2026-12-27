@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DEST="$ROOT/ios/PersonalAssistant/Resources/models"
+DEST="$ROOT/ios/PersonalAssistant/Models"
 KWS_DIR="$DEST/kws"
 SPK_DIR="$DEST/campplus"
 mkdir -p "$KWS_DIR" "$SPK_DIR"

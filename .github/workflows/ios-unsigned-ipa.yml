@@ -25,7 +25,7 @@ jobs:
       - name: Cache on-device models
         uses: actions/cache@v4
         with:
-          path: ios/PersonalAssistant/Resources/models
+          path: ios/PersonalAssistant/Models
           key: models-${{ hashFiles('scripts/fetch_models.sh') }}
 
       - name: Cache Swift packages

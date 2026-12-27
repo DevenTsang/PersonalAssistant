@@ -17,7 +17,7 @@ final class KWSProbe {
     }
 
     private func modelPath(_ name: String) -> String? {
-        guard let base = Bundle.main.resourceURL?.appendingPathComponent("Resources/models/kws") else { return nil }
+        guard let base = Bundle.main.resourceURL?.appendingPathComponent("Models/kws") else { return nil }
         let path = base.appendingPathComponent(name).path
         return FileManager.default.fileExists(atPath: path) ? path : nil
     }
@@ -29,7 +29,7 @@ final class KWSProbe {
               let joiner = modelPath("joiner.int8.onnx"),
               let tokens = modelPath("tokens.txt"),
               let keywords = modelPath("keywords.txt") else {
-            log.log("KWS: model files missing in bundle Resources/models/kws")
+            log.log("KWS: model files missing in bundle Models/kws")
             return false
         }
         let granted = await AudioUtil.requestMicPermission()
