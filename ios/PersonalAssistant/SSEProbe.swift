@@ -129,6 +129,7 @@ final class SSEProbe {
                 if let content = obj["content"] as? [String: Any],
                    let parts = content["parts"] as? [[String: Any]] {
                     for part in parts {
+                        if let thought = part["thought"] as? Bool, thought { continue }
                         if let t = part["text"] as? String, !t.isEmpty {
                             text += t
                         }
