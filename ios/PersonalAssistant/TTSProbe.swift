@@ -42,12 +42,12 @@ final class TTSProbe {
 
     func speakTest(text: String) {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.language = "zh-CN"
         if let voice = bestZhVoice() {
             utterance.voice = voice
             log.log("TTS: speak with \(voice.identifier) [\(qualityName(voice.quality))]")
         } else {
-            log.log("TTS: speak with language=zh-CN (no explicit voice)")
+            utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+            log.log("TTS: speak with fallback zh-CN voice")
         }
         speakSynth.stopSpeaking(at: .immediate)
         speakSynth.speak(utterance)
@@ -55,10 +55,7 @@ final class TTSProbe {
 
     func writeTest(text: String) {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.language = "zh-CN"
-        if let voice = bestZhVoice() {
-            utterance.voice = voice
-        }
+        utterance.voice = bestZhVoice() ?? AVSpeechSynthesisVoice(language: "zh-CN")
         let t0 = Date()
         var firstAt: Date?
         var bufferCount = 0
