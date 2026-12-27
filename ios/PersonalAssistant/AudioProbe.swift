@@ -9,6 +9,9 @@ final class AudioProbe {
     private var tapCount = 0
     private var lastLevelLog = Date.distantPast
     private var configObserver: NSObjectProtocol?
+    private var restarting = false
+    private var restartAttempts = 0
+    private var playerAttached = false
     private let toneFormat = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
 
     init(log: ProbeLog) {
@@ -20,6 +23,8 @@ final class AudioProbe {
             log.log("AEC: already running")
             return true
         }
+        restartAttempts = 0
+        restarting = false
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
@@ -30,12 +35,14 @@ final class AudioProbe {
         }
         let outputs = session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
         log.log("AEC: route outputs=\(outputs)")
+
         if let old = configObserver {
             NotificationCenter.default.removeObserver(old)
         }
         configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
             guard let self else { return }
-            self.log.log("AEC: configuration change (running=\(self.running), engine.isRunning=\(self.engine.isRunning))")
+            self.log.log("AEC: configuration change #\(self.restartAttempts + 1) (running=\(self.running), engine.isRunning=\(self.engine.isRunning))")
+            self.handleConfigurationChange()
         }
 
         let input = engine.inputNode
@@ -45,13 +52,29 @@ final class AudioProbe {
         } catch {
             log.log("AEC: setVoiceProcessingEnabled error \(error.localizedDescription)")
         }
+        if !playerAttached {
+            engine.attach(player)
+            playerAttached = true
+        }
+        configureGraph(logPrefix: "initial")
+        running = true
+        do {
+            try engine.start()
+            log.log("AEC: engine started (VPIO running, auto tone in 1.5s), engine.isRunning=\(engine.isRunning)")
+            return true
+        } catch {
+            running = false
+            log.log("AEC: engine start error \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    private func configureGraph(logPrefix: String) {
+        let input = engine.inputNode
         let inputFormat = input.outputFormat(forBus: 0)
-        log.log("AEC: input format=\(inputFormat.sampleRate)Hz ch=\(inputFormat.channelCount)")
-
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: toneFormat)
-
         input.removeTap(onBus: 0)
+        engine.disconnectNodeOutput(player)
+        engine.connect(player, to: engine.mainMixerNode, format: toneFormat)
         tapCount = 0
         lastLevelLog = Date.distantPast
         input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
@@ -66,17 +89,35 @@ final class AudioProbe {
             let db = self.rmsDb(buffer)
             self.log.log(String(format: "AEC: in=%.1f dB playing=%@ taps=%d", db, self.player.isPlaying ? "Y" : "N", self.tapCount))
         }
+        log.log("AEC: \(logPrefix) graph input=\(inputFormat.sampleRate)Hz/\(inputFormat.channelCount)ch tone=\(toneFormat.sampleRate)Hz/\(toneFormat.channelCount)ch")
+    }
 
+    private func handleConfigurationChange() {
+        guard running, !restarting else { return }
+        restarting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            self?.restartAfterConfigurationChange()
+        }
+    }
+
+    private func restartAfterConfigurationChange() {
+        defer { restarting = false }
+        guard running else { return }
+        restartAttempts += 1
+        if restartAttempts > 5 {
+            log.log("AEC: too many configuration changes (\(restartAttempts)), giving up")
+            return
+        }
+        if engine.isRunning {
+            engine.stop()
+        }
+        configureGraph(logPrefix: "restart#\(restartAttempts)")
         engine.prepare()
         do {
             try engine.start()
-            running = true
-            log.log("AEC: engine started (VPIO running, auto tone in 1.5s), engine.isRunning=\(engine.isRunning)")
-            return true
+            log.log("AEC: engine restarted after config change, engine.isRunning=\(engine.isRunning)")
         } catch {
-            log.log("AEC: engine start error \(error.localizedDescription)")
-            input.removeTap(onBus: 0)
-            return false
+            log.log("AEC: engine restart error \(error.localizedDescription)")
         }
     }
 
@@ -98,6 +139,10 @@ final class AudioProbe {
         let playerOut = player.outputFormat(forBus: 0)
         let mixerOut = engine.mainMixerNode.outputFormat(forBus: 0)
         log.log("AEC: pre-play engine.isRunning=\(engine.isRunning) playerOut=\(playerOut.sampleRate)Hz/\(playerOut.channelCount)ch mixerOut=\(mixerOut.sampleRate)Hz/\(mixerOut.channelCount)ch")
+        if !engine.isRunning {
+            log.log("AEC: engine not running at play time, restarting before play")
+            restartAfterConfigurationChange()
+        }
         player.volume = 1.0
         engine.mainMixerNode.outputVolume = 1.0
         player.stop()
