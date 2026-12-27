@@ -3,6 +3,10 @@ options:
   bundleIdPrefix: com.deven
   deploymentTarget:
     iOS: "26.0"
+packages:
+  sherpaOnnx:
+    url: https://github.com/k2-fsa/sherpa-onnx
+    exactVersion: 2.0.4
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -13,8 +17,16 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "26.0"
+    dependencies:
+      - package: sherpaOnnx
+        product: sherpa-onnx
     sources:
       - path: PersonalAssistant
+        excludes:
+          - Resources
+      - path: PersonalAssistant/Resources
+        type: folder
+        buildPhase: resources
     info:
       path: Support/Info.plist
       properties:
