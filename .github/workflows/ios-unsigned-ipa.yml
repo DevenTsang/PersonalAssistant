@@ -7,10 +7,17 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          echo "Selected $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -26,9 +33,9 @@ jobs:
         with:
           path: |
             ios/SourcePackages
+            ios/build/DerivedData
             ~/Library/Caches/org.swift.swiftpm
-            ~/Library/Developer/Xcode/DerivedData/PersonalAssistant-*
-          key: spm-${{ hashFiles('ios/project.yml') }}-${{ hashFiles('scripts/fetch_models.sh') }}
+          key: spm-${{ hashFiles('ios/project.yml') }}
 
       - name: Fetch on-device models
         run: bash scripts/fetch_models.sh
@@ -39,7 +46,7 @@ jobs:
           xcodegen generate
           ls -la
 
-      - name: Build unsigned archive
+      - name: Build unsigned app
         working-directory: ios
         run: |
           set -o pipefail
@@ -50,8 +57,8 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -clonedSourcePackagesDirPath SourcePackages \
-            -archivePath build/PersonalAssistant.xcarchive \
-            archive \
+            -derivedDataPath build/DerivedData \
+            build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -60,7 +67,7 @@ jobs:
       - name: Package unsigned IPA
         working-directory: ios
         run: |
-          APP_PATH="build/PersonalAssistant.xcarchive/Products/Applications/PersonalAssistant.app"
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/PersonalAssistant.app"
           rm -rf build/Payload build/PersonalAssistant-unsigned.ipa
           mkdir -p build/Payload
           cp -R "$APP_PATH" build/Payload/
