@@ -44,7 +44,7 @@
 | SPM 缓存 | path `ios/SourcePackages`、`ios/build/DerivedData`、`~/Library/Caches/org.swift.swiftpm`，key `spm-${{ hashFiles('ios/project.yml') }}` | 改 project.yml（如升级 sherpa-onnx）自动失效 |
 | 构建 | `xcodebuild build`，`-clonedSourcePackagesDirPath SourcePackages -derivedDataPath build/DerivedData`，`CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM=""` | **不要用 `archive`**：Xcode 26.3 archive 校验报 `Archive Missing Bundle Identifier`（Xcode 26.6 上 archive 曾成功；build 方式各版本通用） |
 | 打包 | `cp -R build/DerivedData/Build/Products/Release-iphoneos/PersonalAssistant.app build/Payload/` + `zip -qry PersonalAssistant-unsigned.ipa Payload` | 产物路径 `ios/build/PersonalAssistant-unsigned.ipa` |
-| 校验 | `python3 ../scripts/validate_ipa.py build/PersonalAssistant-unsigned.ipa` | 在 Upload 前拦截坏包 |
+| 校验 | `python3 ../scripts/validate_ipa.py build/PersonalAssistant-unsigned.ipa` | 在 Upload 前拦截坏包；已在 run 52216711361（2026-12-28，热缓存 1m16s）实测通过 |
 | Artifact | `PersonalAssistant-unsigned-ipa`（`actions/upload-artifact@v4`，`if-no-files-found: error`） | 必须下载后先本地校验 |
 
 实测耗时：冷构建（下载模型 35 MB + 拉取 SPM + 全量编译）2 分 33 秒；热构建（缓存全命中）1 分 11 秒（缓存恢复 13s + 编译 32s）。
