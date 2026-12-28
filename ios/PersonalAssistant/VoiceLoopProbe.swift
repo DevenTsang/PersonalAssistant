@@ -403,6 +403,7 @@ final class VoiceLoopProbe {
             engine.attach(player)
             playerAttached = true
         }
+        engine.disconnectNodeOutput(player)
         engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
         do {
             try engine.inputNode.setVoiceProcessingEnabled(true)

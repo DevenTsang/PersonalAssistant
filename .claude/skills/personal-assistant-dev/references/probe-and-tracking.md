@@ -21,7 +21,7 @@
 | VPIO AEC | `AudioProbe.swift` | `setVoiceProcessingEnabled` ok；config change 后重启 `engine.isRunning=true`；tap 48 kHz/1ch；播放 440Hz 时输入电平比底噪低 >55 dB；3 s 自动停，`toneActive` 归 N | PASS（M0.1） |
 | KWS | `KWSProbe.swift` | 启动后日志 `started mic=48000.0Hz/1ch -> 16000Hz/1ch, keyword=你好小助手`、`tap first buffer frames=4800 fmt=48000.0Hz/1ch`；说「你好小助手」出现 `KWS: DETECTED "你好小助手" at Xs (count=1)`；stop 时 `fed` ≈ 实际时长、`taps>1`、`engineWasRunning=true`；若出现 config change 应有 `restart#N` 且 `engine.isRunning=true` | PASS（M0.2，2026-12-28：3.7s 命中，fed=6.5s taps=65） |
 | CAM++ | `SpeakerProbe.swift` | `dim=192`；enroll captured ≈3 s、compute <150 ms、norm >0；verify 同人 cosine 明显高于异人（同人实测 0.768） | PASS（M0.2，阈值待实测） |
-| Silero VAD | 待新增 | 说话时 `isSpeechDetected=true`，静音 0.8 s 后吐出完整语音段；段时长≈语音时长；端点延迟 ≈0.8–1.0 s | 待做（M0.3） |
+| Silero VAD / 语音闭环 | `VoiceLoopProbe.swift` | 启动后 `LOOP: started`；说「你好小助手」出现 `LOOP: KWS DETECTED` 且状态 `idle -> listening`；说话时 `VAD: speechDetected=true`，静音约 0.8 s 出现 `VAD: ENDPOINT ... dur≈语音时长`；`ASR: FINAL`/`LOOP: ASR final line` 正确；CAM++ `SPK: gate ... score`；`SSE: FINAL` → `TTS: start N chunks` → `TTS: playback finished` → 回 idle；播报中开口出现 `BARGE_IN: triggered` 并停播转 listening | 调试中（M0.3，待真机） |
 
 参考实测（iPhone 12 / iOS 27.2.1）：ASR volatile 3.16 s→FINAL 7.05 s；TTS 冷首包 2.23 s/热 0.04 s；AEC 回声 -60→-86 dB；CAM++ 93.6 ms/76.2 ms，相似度 0.768。
 

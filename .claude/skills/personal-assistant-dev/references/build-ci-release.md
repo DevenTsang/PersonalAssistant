@@ -61,10 +61,11 @@ Apple 平台禁止 app bundle 根目录出现 `Resources/`（dotnet/macios PR #2
 
 ## 5. 模型获取（`scripts/fetch_models.sh`）
 
-- 输出到 `ios/PersonalAssistant/Models/{kws,campplus}`（gitignore：`ios/PersonalAssistant/Models/`）。
+- 输出到 `ios/PersonalAssistant/Models/{kws,campplus,vad}`（gitignore：`ios/PersonalAssistant/Models/`）。
 - KWS：`https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2`，取 `encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx`、`decoder-...onnx`、`joiner-...int8.onnx`、`tokens.txt` 并改名 `encoder.int8.onnx` / `decoder.onnx` / `joiner.int8.onnx`；写入 `keywords.txt` 一行：`n ǐ h ǎo x iǎo zh ù sh ǒu @你好小助手`。
 - CAM++：`https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx`，28,281,165 bytes，SHA-256 `53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b`（第三方文档给的值不对，以实际下载为准）。
-- 幂等：KWS 5 个文件齐全跳过；CAM++ 存在且 sha256 校验通过跳过（兼容 `sha256sum` / `shasum -a 256`）。
+- 幂等：KWS 5 个文件齐全跳过；CAM++ / Silero VAD 存在且 sha256 校验通过跳过（兼容 `sha256sum` / `shasum -a 256`）。
+- Silero VAD（M0.3）：`https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx`，643,854 B，SHA-256 `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6`（实测核验）。
 - 新增模型：同步改 `fetch_models.sh`、workflow 缓存 path（若换目录）、`validate_ipa.py` 的必需文件列表。
 
 ## 6. 取回并校验 artifact
@@ -81,7 +82,7 @@ cp PersonalAssistant-unsigned.ipa build/PersonalAssistant-M0.x.ipa
 python -I scripts/validate_ipa.py build/PersonalAssistant-M0.x.ipa
 ```
 
-`scripts/validate_ipa.py` 检查：zip 完整、唯一 `Payload/*.app`、无 `__MACOSX`、根目录无 `Resources/`、`Info.plist` 可读且 `CFBundleIdentifier`/`CFBundleExecutable`/`MinimumOSVersion`/版本号有效、可执行文件存在且为 arm64 Mach-O、`Models/kws` 5 文件与 `Models/campplus` 模型齐全。选项：`--skip-models`、`--no-kws`。
+`scripts/validate_ipa.py` 检查：zip 完整、唯一 `Payload/*.app`、无 `__MACOSX`、根目录无 `Resources/`、`Info.plist` 可读且 `CFBundleIdentifier`/`CFBundleExecutable`/`MinimumOSVersion`/版本号有效、可执行文件存在且为 arm64 Mach-O、`Models/kws` 5 文件、`Models/campplus` 与 `Models/vad/silero_vad.onnx` 模型齐全。选项：`--skip-models`、`--no-kws`。
 
 失败日志：`curl -sL --proxy ... "$api/logs"` 返回 zip；同时直接抓 job log 更简单：`/actions/jobs/<job_id>/logs`。先搜 `error:` / `##\[error\]`。
 

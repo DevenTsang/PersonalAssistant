@@ -1,6 +1,6 @@
 # 语音主链路集成（M0.3：单 VPIO 引擎 + VAD 端点 + ASR 定稿 + 声纹门控 + TTS 打断）
 
-核验日期：2026-12-28。本文是 M0.3 编码前的设计基线：API 已核对官方文档/源码，标注「待真机验证」的数值需用探针实测后再定稿。基础 API 见 `audio-engine.md`、`speech-asr-tts.md`、`sherpa-onnx.md`、`platform-sse-auth.md`。
+核验日期：2026-12-28。本文是 M0.3 编码基线：API 已核对官方文档/源码，标注「待真机验证」的数值需用探针实测后再定稿。基础 API 见 `audio-engine.md`、`speech-asr-tts.md`、`sherpa-onnx.md`、`platform-sse-auth.md`。实现文件：`ios/PersonalAssistant/VoiceLoopProbe.swift`（M0.3 探针，ContentView「M0.3 语音闭环（单 VPIO 引擎）」区），日志前缀 `LOOP:/VAD:/BARGE:/BARGE_IN:/TTS:/SSE:/SPK:`。
 
 ## 1. 单引擎接线（唯一 AVAudioEngine，全双工）
 

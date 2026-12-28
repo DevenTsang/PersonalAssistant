@@ -12,7 +12,7 @@
 |---|---|---|---|
 | KWS zipformer zh-en 3M | `kws/encoder.int8.onnx` `decoder.onnx` `joiner.int8.onnx` `tokens.txt` `keywords.txt` | — | release `kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2`，原文件名 `encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx` 等，需改名 |
 | CAM++ 声纹 | `campplus/campplus_zh_en_advanced.onnx` | 28,281,165 B；`53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b` | release `speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx` |
-| Silero VAD（下一步，待接入） | `vad/silero_vad.onnx` | ~629 KB（643,854 B）；文档给 SHA `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6`（下载后需核验） | `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx`，仅支持 16 kHz，无需其他文件 |
+| Silero VAD（M0.3 已接入） | `vad/silero_vad.onnx` | 629 KB（643,854 B）；SHA-256 `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6`（2026-12-28 实际下载核验） | `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx`，仅支持 16 kHz，无需其他文件；`fetch_models.sh` 下载并校验，`validate_ipa.py` 必检 |
 
 `keywords.txt` 格式：每行「拼音 token + `@中文标签`」，例如 `n ǐ h ǎo x iǎo zh ù sh ǒu @你好小助手`（48 字节）。
 
@@ -63,7 +63,7 @@ let emb = extractor.compute(stream: stream)     // [Float]，未 ready 返回 []
 - 产品用法：注册 3–5 s × 3 段取平均，宽阈值门控（CAM++ 亚秒语音 EER 高，<1 s 不判）；不通过本轮丢弃、不送平台；高噪/低置信再走服务端二级精校验（R5）。
 - 录 3 s 期间统计实际采集时长（`samples.count/16000`）与耗时，注意首/尾缓冲损失。
 
-## 5. Silero VAD（下一步 M0.3，待真机验证）
+## 5. Silero VAD（M0.3 已接入 `VoiceLoopProbe.swift`，待真机验证端点参数）
 
 ```swift
 let silero = sherpaOnnxSileroVadModelConfig(
