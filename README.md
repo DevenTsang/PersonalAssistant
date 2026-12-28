@@ -3,7 +3,6 @@
 个人语音助手 iOS App（端侧）— 代码仓库。项目文档（设计、调研、归档等）统一放在 [Gitea Wiki](http://deventsang.dynv6.net:8069/deven/PersonalAssistant/wiki)。
 
 - [CLAUDE.md](CLAUDE.md) — 实现信息、已确认决策、技术栈、规矩（新机器先看这个）
-- [项目级开发 Skill](.claude/skills/personal-assistant-dev/SKILL.md) — 组件用法、构建/发布/探针规范（开发前先读）
 
 ## M0 真机探针原型
 

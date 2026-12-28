@@ -68,7 +68,7 @@ P2：R6 可选语音网关（凭据隔离、切句、cancel、turns.jsonl）。
 
 ## 规矩
 
-- 开发前先读项目级 skill：`.claude/skills/personal-assistant-dev/SKILL.md`（组件用法、构建/发布/探针规范、踩坑清单全部在 references）。
+- 开发前先读本地项目 skill：`.claude/skills/personal-assistant-dev/SKILL.md`（组件用法、构建/发布/探针规范、踩坑清单全部在 references）。该 skill 仅本地保存，禁止提交/推送到 Gitea 或 GitHub（`.gitignore` 已忽略 `.claude/`）。
 - 方案与文档一律放 Gitea，不放本地。
 - 所有 Gitea 操作（读写文件、Wiki、Issue、PR、提交/推送等）一律走 Gitea MCP 工具，禁止直接使用 git 命令。
 - 不引入大型依赖；优先系统框架 + 上述 MIT/Apache 库。
