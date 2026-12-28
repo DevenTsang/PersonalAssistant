@@ -219,7 +219,7 @@ struct ContentView: View {
                     LogView(log: model.log)
                 }
             }
-            .navigationTitle("PA 探针 M0.1")
+            .navigationTitle("PA 探针 M0.2")
             .sheet(isPresented: $showLogin) {
                 NavigationStack {
                     WebLoginView(url: URL(string: loginURL) ?? URL(string: "https://deventsang.dynv6.net:7902/login")!) {

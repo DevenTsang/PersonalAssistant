@@ -9,6 +9,10 @@ final class KWSProbe {
     private var converter: AVAudioConverter?
     private let targetFormat = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
     private var running = false
+    private var restarting = false
+    private var restartAttempts = 0
+    private var configObserver: NSObjectProtocol?
+    private var tapCount = 0
     private var fedSamples = 0
     private var detections = 0
 
@@ -59,18 +63,47 @@ final class KWSProbe {
             log.log("KWS: session error \(error.localizedDescription)")
             return false
         }
+        let outputs = session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+        log.log("KWS: route outputs=\(outputs)")
+
+        if let old = configObserver {
+            NotificationCenter.default.removeObserver(old)
+        }
+        configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.log.log("KWS: configuration change (running=\(self.running), engine.isRunning=\(self.engine.isRunning))")
+            self.handleConfigurationChange()
+        }
+
+        restartAttempts = 0
+        restarting = false
+        fedSamples = 0
+        detections = 0
+        running = true
+        guard configureTapAndStart(prefix: "started") else {
+            running = false
+            removeObserver()
+            return false
+        }
+        return true
+    }
+
+    private func configureTapAndStart(prefix: String) -> Bool {
         let input = engine.inputNode
         let micFormat = input.outputFormat(forBus: 0)
         guard let converter = AVAudioConverter(from: micFormat, to: targetFormat) else {
-            log.log("KWS: converter nil")
+            log.log("KWS: converter nil (mic=\(micFormat.sampleRate)Hz/\(micFormat.channelCount)ch)")
             return false
         }
         self.converter = converter
-        fedSamples = 0
-        detections = 0
+        tapCount = 0
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1600, format: micFormat) { [weak self] buffer, _ in
             guard let self, let converter = self.converter else { return }
+            if self.tapCount == 0 {
+                self.log.log("KWS: tap first buffer frames=\(buffer.frameLength) fmt=\(buffer.format.sampleRate)Hz/\(buffer.format.channelCount)ch")
+            }
+            self.tapCount += 1
             if let out = AudioUtil.convert(buffer, using: converter, to: self.targetFormat) {
                 self.feed(out)
             }
@@ -83,9 +116,32 @@ final class KWSProbe {
             input.removeTap(onBus: 0)
             return false
         }
-        running = true
-        log.log("KWS: started mic=\(micFormat.sampleRate)Hz/\(micFormat.channelCount)ch -> 16000Hz/1ch, keyword=你好小助手")
+        log.log("KWS: \(prefix) mic=\(micFormat.sampleRate)Hz/\(micFormat.channelCount)ch -> 16000Hz/1ch, keyword=你好小助手")
         return true
+    }
+
+    private func handleConfigurationChange() {
+        guard running, !restarting else { return }
+        restarting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            self?.restartAfterConfigurationChange()
+        }
+    }
+
+    private func restartAfterConfigurationChange() {
+        defer { restarting = false }
+        guard running else { return }
+        restartAttempts += 1
+        if restartAttempts > 5 {
+            log.log("KWS: too many configuration changes (\(restartAttempts)), giving up")
+            return
+        }
+        if engine.isRunning {
+            engine.stop()
+        }
+        if configureTapAndStart(prefix: "restart#\(restartAttempts)") {
+            log.log("KWS: engine restarted, engine.isRunning=\(engine.isRunning)")
+        }
     }
 
     private func feed(_ buffer: AVAudioPCMBuffer) {
@@ -105,12 +161,21 @@ final class KWSProbe {
         }
     }
 
+    private func removeObserver() {
+        if let observer = configObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configObserver = nil
+        }
+    }
+
     func stop() {
         guard running else { return }
         running = false
+        let wasRunning = engine.isRunning
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        removeObserver()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        log.log("KWS: stopped (fed=\(String(format: "%.1f", Double(fedSamples) / 16000.0))s, detections=\(detections))")
+        log.log("KWS: stopped (fed=\(String(format: "%.1f", Double(fedSamples) / 16000.0))s, detections=\(detections), taps=\(tapCount), engineWasRunning=\(wasRunning))")
     }
 }
