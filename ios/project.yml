@@ -9,16 +9,10 @@ packages:
     exactVersion: 2.0.4
   SwiftStreamingMarkdown:
     url: https://github.com/microsoft/SwiftStreamingMarkdown
-    exactVersion: 0.7.0
+    revision: 5f7c04e0558df6146f90d482edb62cb456986bda
   MermaidKit:
     url: https://github.com/2389-research/MermaidKit
     exactVersion: 2.13.0
-  HighlightSwift:
-    url: https://github.com/appstefan/highlightswift
-    revision: 99c431b38a1444a5fd6a4978307fbbefe3a7af53
-  iosMath:
-    url: https://github.com/junyan72/iosMath
-    revision: ba9ab7729b151329c54fd895a7c1859981d9484c
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -36,10 +30,6 @@ targets:
         product: SwiftStreamingMarkdown
       - package: MermaidKit
         product: MermaidRender
-      - package: HighlightSwift
-        product: HighlightSwift
-      - package: iosMath
-        product: iosMath
     sources:
       - path: PersonalAssistant
         excludes:
