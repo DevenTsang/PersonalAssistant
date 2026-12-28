@@ -47,6 +47,8 @@ final class VoiceEngine {
     var onText: ((String) -> Void)?
     var onUserText: ((String) -> Void)?
     var onSessionId: ((String) -> Void)?
+    var onPartial: ((String) -> Void)?
+    var onLevel: ((Float) -> Void)?
 
     // main-thread engine lifecycle
     private var configObserver: NSObjectProtocol?
@@ -69,6 +71,7 @@ final class VoiceEngine {
     private var lastVadDetected = false
     private var speakingStart = Date.distantPast
     private var lastBargeLog = Date.distantPast
+    private var lastLevelAt = Date.distantPast
     private var bargeSpeechMs = 0
     private var enrollBuffer: [Float] = []
     private var asrFedChunks = 0
@@ -447,6 +450,8 @@ final class VoiceEngine {
             asrVolatile = piece
         }
         asrLock.unlock()
+        let partial = isFinal ? "" : piece
+        DispatchQueue.main.async { [weak self] in self?.onPartial?(partial) }
         if isFinal {
             log.log("ASR: FINAL len=\(piece.count) \(piece.prefix(60))")
         }
@@ -750,11 +755,20 @@ final class VoiceEngine {
               let src = out.floatChannelData?[0] else { return }
         let samples = Array(UnsafeBufferPointer(start: src, count: Int(out.frameLength)))
         var maxAbs: Float = 0
+        var sumSq: Float = 0
         for v in samples {
             let a = abs(v)
             if a > maxAbs { maxAbs = a }
+            sumSq += v * v
         }
+        let rms = sqrt(sumSq / Float(max(samples.count, 1)))
+        let db = 20 * log10(max(rms, 1e-6))
+        let level = max(0, min(1, (db + 55) / 45))
         let now = Date()
+        if now.timeIntervalSince(lastLevelAt) >= 0.08 {
+            lastLevelAt = now
+            DispatchQueue.main.async { [weak self] in self?.onLevel?(level) }
+        }
         lock.lock()
         lastTapAt = now
         if maxAbs < 1e-6 {

@@ -1,25 +1,52 @@
 import SwiftUI
 
+private struct WakeWordItem: Identifiable {
+    var id: String { phrase }
+    let phrase: String
+    let action: String
+    let note: String
+}
+
 struct SettingsView: View {
     @EnvironmentObject var app: AppCoordinator
+
+    private let wakeWords: [WakeWordItem] = [
+        WakeWordItem(phrase: "你好", action: "语音唤醒·你好", note: "常用问候语，注意可能更易被日常对话误触发"),
+        WakeWordItem(phrase: "小May", action: "语音唤醒·小May", note: "读作“小梅”"),
+        WakeWordItem(phrase: "小May小May", action: "语音唤醒·小May小May", note: "重复短语，识别更稳"),
+    ]
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("后台唤醒（Vocal Shortcuts）") {
-                    Text("系统级本地唤醒，不需要 App 后台常驻监听。")
-                        .font(.callout)
-                    Text("配置步骤：\n1. 打开 iPhone 设置 → 辅助功能 → Vocal Shortcuts\n2. 添加动作 → 选择「启动语音助手」\n3. 录入触发短语（如「你好小助手」），按提示朗读 3 次\n4. 锁屏或任意界面说出短语，即可打开 App 并自动开始聆听")
+                Section {
+                    ForEach(wakeWords) { word in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(word.phrase)
+                                .font(.headline)
+                                .textSelection(.enabled)
+                            Text("对应动作：\(word.action)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(word.note)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    Text("配置步骤：\n1. 打开 iPhone 设置 → 辅助功能 → Vocal Shortcuts\n2. 点「添加动作」，分别选择「语音唤醒·你好」「语音唤醒·小May」「语音唤醒·小May小May」\n3. 为每条录入对应唤醒词，按提示朗读 3 次\n4. 锁屏或任意界面说出唤醒词，即可打开 Mate 并自动聆听\n「小May」读作“小梅”。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                } header: {
+                    Text("后台唤醒（Vocal Shortcuts）")
+                } footer: {
                     Text("Vocal Shortcuts 由系统设置管理，App 内不能自动开启或修改短语。")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
                 }
 
                 Section("机主声纹") {
                     Text(app.hasVoiceprint ? "已保存到本机 Keychain（不随备份迁移，不上传服务器）" : "未注册")
                         .font(.caption)
+                        .foregroundStyle(.secondary)
                     Button(app.isEnrolling ? "注册中…" : "重新注册机主（3 段 × 3 秒）") {
                         Task { await app.enrollOwner() }
                     }
@@ -57,7 +84,7 @@ struct SettingsView: View {
                         Text(app.logServerURL)
                             .font(.system(.caption, design: .monospaced))
                             .textSelection(.enabled)
-                        Text("电脑与 iPhone 连同一 Wi-Fi，浏览器打开 \(app.logServerURL)latest 即可下载最新日志；Files App：我的 iPhone → PersonalAssistant → Logs。")
+                        Text("电脑与 iPhone 连同一 Wi-Fi，浏览器打开 \(app.logServerURL)latest 即可下载最新日志；Files App：我的 iPhone → Mate → Logs。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

@@ -38,7 +38,7 @@ struct LoginSheet: View {
                 }
             }
             .ignoresSafeArea(edges: .bottom)
-            .navigationTitle("Keycloak 登录")
+            .navigationTitle("登录 Mate")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

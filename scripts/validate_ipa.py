@@ -133,6 +133,12 @@ def validate(ipa_path: str, skip_models: bool, require_kws: bool) -> list[str]:
             errors.append("Info.plist missing NSMicrophoneUsageDescription")
         if not info.get("UIFileSharingEnabled"):
             errors.append("Info.plist missing UIFileSharingEnabled (needed for log file access)")
+        if str(info.get("CFBundleDisplayName", "")).strip() != "Mate":
+            errors.append(f"CFBundleDisplayName should be Mate, got {info.get('CFBundleDisplayName')!r}")
+        if str(info.get("CFBundleIconName", "")).strip() != "AppIcon":
+            errors.append(f"CFBundleIconName should be AppIcon, got {info.get('CFBundleIconName')!r}")
+        if prefix + "Assets.car" not in names:
+            errors.append("Assets.car missing in app bundle (AppIcon.icon was not compiled)")
 
         # 3. models
         if not skip_models:

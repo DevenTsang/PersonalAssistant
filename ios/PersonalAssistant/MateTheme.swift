@@ -1,0 +1,83 @@
+import SwiftUI
+
+enum MateTheme {
+    static let accent = Color(red: 0.36, green: 0.78, blue: 1.0)
+    static let accentDeep = Color(red: 0.16, green: 0.42, blue: 0.95)
+    static let mint = Color(red: 0.42, green: 0.94, blue: 0.82)
+    static let tealDeep = Color(red: 0.05, green: 0.45, blue: 0.42)
+
+    static let background = LinearGradient(
+        colors: [
+            Color(red: 0.03, green: 0.05, blue: 0.10),
+            Color(red: 0.04, green: 0.09, blue: 0.16),
+            Color(red: 0.02, green: 0.06, blue: 0.08),
+        ],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
+    static let cardFill = Color.white.opacity(0.06)
+    static let cardStroke = Color.white.opacity(0.12)
+
+    static func statusColor(for state: String) -> Color {
+        switch state {
+        case "listening": return mint
+        case "finalizing", "thinking": return accent
+        case "speaking": return Color(red: 0.62, green: 0.54, blue: 1.0)
+        case "enrolling": return Color(red: 1.0, green: 0.64, blue: 0.38)
+        case "suspended": return Color(red: 1.0, green: 0.78, blue: 0.30)
+        case "idle": return Color.white.opacity(0.55)
+        default: return Color.white.opacity(0.35)
+        }
+    }
+
+    static func statusTitle(for state: String) -> String {
+        switch state {
+        case "listening": return "正在聆听"
+        case "finalizing": return "正在识别"
+        case "thinking": return "正在思考"
+        case "speaking": return "正在播报"
+        case "enrolling": return "声纹注册中"
+        case "suspended": return "已暂停"
+        case "idle": return "待机中"
+        case "stopped": return "未运行"
+        default: return "已停止"
+        }
+    }
+
+    static func statusHint(for state: String) -> String {
+        switch state {
+        case "listening": return "直接说话，无需唤醒词"
+        case "finalizing": return "正在整理你的话…"
+        case "thinking": return "正在获取回答…"
+        case "speaking": return "直接开口即可打断"
+        case "enrolling": return "请连续说话 3 秒"
+        case "suspended": return "等待音频恢复"
+        case "idle": return "马上继续聆听…"
+        case "stopped": return "轻点按钮开始对话"
+        default: return "轻点按钮开始对话"
+        }
+    }
+}
+
+struct MateMark: View {
+    var size: CGFloat = 36
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.32, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [MateTheme.accentDeep, MateTheme.tealDeep],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            Image(systemName: "waveform")
+                .font(.system(size: size * 0.44, weight: .bold))
+                .foregroundStyle(.white)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}

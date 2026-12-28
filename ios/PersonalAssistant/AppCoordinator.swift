@@ -35,6 +35,8 @@ final class AppCoordinator: ObservableObject {
     @Published var micGranted = false
     @Published var voiceRunning = false
     @Published var voiceState = "stopped"
+    @Published var voiceLevel: Float = 0
+    @Published var liveTranscript = ""
     @Published var turns: [ChatTurn] = []
     @Published var enrollProgress = 0
     @Published var enrollMessage = ""
@@ -70,11 +72,25 @@ final class AppCoordinator: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.voiceState = state
-                if state == "stopped" { self.voiceRunning = false }
+                if state != "listening" { self.liveTranscript = "" }
+                if state == "listening" { self.liveTranscript = "" }
+                if state == "stopped" {
+                    self.voiceRunning = false
+                    self.voiceLevel = 0
+                }
             }
         }
         engine.onUserText = { [weak self] text in
-            Task { @MainActor in self?.addUserTurn(text) }
+            Task { @MainActor in
+                self?.liveTranscript = ""
+                self?.addUserTurn(text)
+            }
+        }
+        engine.onPartial = { [weak self] text in
+            Task { @MainActor in self?.liveTranscript = text }
+        }
+        engine.onLevel = { [weak self] level in
+            Task { @MainActor in self?.voiceLevel = level }
         }
         engine.onText = { [weak self] text in
             Task { @MainActor in self?.updateAssistantTurn(text) }
@@ -168,6 +184,8 @@ final class AppCoordinator: ObservableObject {
         await engine.stop()
         voiceRunning = false
         voiceState = "stopped"
+        voiceLevel = 0
+        liveTranscript = ""
         log.log("APP: voice stopped (\(reason))")
     }
 
