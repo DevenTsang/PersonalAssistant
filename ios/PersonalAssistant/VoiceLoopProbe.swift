@@ -55,7 +55,6 @@ final class VoiceLoopProbe {
     private var converterSrcRate: Double = 0
     private var spotter: SherpaOnnxKeywordSpotterWrapper?
     private var vad: SherpaOnnxVoiceActivityDetectorWrapper?
-    private var vadStream: SherpaOnnxOnlineStreamWrapper?
     private var sampleClock = 0
     private var turnStartSample = 0
     private var lastVadDetected = false
@@ -190,11 +189,7 @@ final class VoiceLoopProbe {
     }
 
     private func resetVAD() {
-        guard let vad else { return }
-        if vadStream == nil { vadStream = vad.createStream() }
-        if let vs = vadStream {
-            vad.reset(stream: vs)
-        }
+        vad?.reset()
         lastVadDetected = false
     }
 
@@ -596,26 +591,21 @@ final class VoiceLoopProbe {
 
     private func feedVADListening(_ samples: [Float]) {
         guard let vad else { return }
-        if vadStream == nil { vadStream = vad.createStream() }
-        guard let vs = vadStream else { return }
-        vs.acceptWaveform(samples: samples, sampleRate: 16000)
-        while vad.isReady(stream: vs) {
-            vad.process(stream: vs)
-            let detected = vad.isSpeechDetected(stream: vs)
-            if detected != lastVadDetected {
-                lastVadDetected = detected
-                log.log("VAD: speechDetected=\(detected)")
-            }
-            while !vad.isEmpty(stream: vs) {
-                let seg = vad.front(stream: vs)
-                vad.pop(stream: vs)
-                let segSamples = seg.samples
-                let absEnd = turnStartSample + seg.start + seg.n
-                if getState() == .listening {
-                    log.log(String(format: "VAD: ENDPOINT start=%d n=%d dur=%.2fs", turnStartSample + seg.start, seg.n, Double(seg.n) / 16000.0))
-                    transition(to: .finalizing, reason: "VAD endpoint")
-                    Task { [weak self] in await self?.finishTurn(segment: segSamples, endSampleIndex: absEnd) }
-                }
+        vad.acceptWaveform(samples: samples)
+        let detected = vad.isSpeechDetected()
+        if detected != lastVadDetected {
+            lastVadDetected = detected
+            log.log("VAD: speechDetected=\(detected)")
+        }
+        while !vad.isEmpty() {
+            let seg = vad.front()
+            vad.pop()
+            let segSamples = seg.samples
+            let absEnd = turnStartSample + seg.start + seg.n
+            if getState() == .listening {
+                log.log(String(format: "VAD: ENDPOINT start=%d n=%d dur=%.2fs", turnStartSample + seg.start, seg.n, Double(seg.n) / 16000.0))
+                transition(to: .finalizing, reason: "VAD endpoint")
+                Task { [weak self] in await self?.finishTurn(segment: segSamples, endSampleIndex: absEnd) }
             }
         }
     }
@@ -623,19 +613,20 @@ final class VoiceLoopProbe {
     private func feedVADSpeaking(_ samples: [Float]) {
         let db = rmsDb(samples)
         guard let vad else { return }
-        if vadStream == nil { vadStream = vad.createStream() }
-        guard let vs = vadStream else { return }
-        vs.acceptWaveform(samples: samples, sampleRate: 16000)
-        while vad.isReady(stream: vs) {
-            vad.process(stream: vs)
-            if vad.isSpeechDetected(stream: vs) {
+        var idx = 0
+        while idx < samples.count {
+            let end = min(idx + 512, samples.count)
+            let window = Array(samples[idx..<end])
+            vad.acceptWaveform(samples: window)
+            if vad.isSpeechDetected() {
                 bargeSpeechMs += 32
             } else {
                 bargeSpeechMs = 0
             }
-            while !vad.isEmpty(stream: vs) {
-                vad.pop(stream: vs)
+            while !vad.isEmpty() {
+                vad.pop()
             }
+            idx = end
         }
         let now = Date()
         let elapsed = now.timeIntervalSince(speakingStart)
@@ -716,7 +707,10 @@ final class VoiceLoopProbe {
             return
         }
         transition(to: .thinking, reason: "send /run_sse")
-        let task = Task { [weak self] in await self?.runChat(text: finalText) }
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            await self.runChat(text: finalText)
+        }
         setChatTask(task)
     }
 
