@@ -298,17 +298,23 @@ final class VoiceLoopProbe {
             log.log("LOOP: no compatible ASR audio format")
             return false
         }
-        guard fmt.sampleRate == 16000, fmt.channelCount == 1, fmt.commonFormat == .pcmFormatFloat32 else {
+        guard fmt.sampleRate == 16000, fmt.channelCount == 1,
+              (fmt.commonFormat == .pcmFormatFloat32 || fmt.commonFormat == .pcmFormatInt16) else {
             log.log("LOOP: unsupported ASR format \(fmt.sampleRate)Hz/\(fmt.channelCount)ch fmt=\(fmt.commonFormat.rawValue) interleaved=\(fmt.isInterleaved)")
             return false
         }
-        log.log("LOOP: ASR format \(fmt.sampleRate)Hz/\(fmt.channelCount)ch fmt=\(fmt.commonFormat.rawValue) interleaved=\(fmt.isInterleaved)")
+        let fmtName: String
+        switch fmt.commonFormat {
+        case .pcmFormatFloat32: fmtName = "Float32"
+        case .pcmFormatInt16: fmtName = "Int16"
+        default: fmtName = "other"
+        }
+        log.log("LOOP: ASR format \(fmt.sampleRate)Hz/\(fmt.channelCount)ch fmt=\(fmt.commonFormat.rawValue)(\(fmtName)) interleaved=\(fmt.isInterleaved)")
         asrFormat = fmt
-        if fmt.isInterleaved != targetFormat.isInterleaved {
-            asrConverter = AVAudioConverter(from: targetFormat, to: fmt)
-            if asrConverter == nil { log.log("LOOP: failed to create ASR layout converter") }
-        } else {
-            asrConverter = nil
+        asrConverter = AVAudioConverter(from: targetFormat, to: fmt)
+        if asrConverter == nil {
+            log.log("LOOP: failed to create ASR format converter")
+            return false
         }
         let an = SpeechAnalyzer(modules: [tr])
         analyzer = an
@@ -594,11 +600,7 @@ final class VoiceLoopProbe {
         samples.withUnsafeBufferPointer { ptr in
             if let base = ptr.baseAddress { dst.update(from: base, count: samples.count) }
         }
-        var out: AVAudioPCMBuffer = buf
-        if let conv = asrConverter {
-            guard let converted = AudioUtil.convert(buf, using: conv, to: fmt) else { return }
-            out = converted
-        }
+        guard let conv = asrConverter, let out = AudioUtil.convert(buf, using: conv, to: fmt) else { return }
         cont.yield(AnalyzerInput(buffer: out, bufferStartTime: CMTime(value: Int64(startIndex), timescale: 16000)))
     }
 
