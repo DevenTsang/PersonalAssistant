@@ -36,6 +36,10 @@ targets:
         product: SwiftStreamingMarkdown
       - package: MermaidKit
         product: MermaidRender
+      - package: HighlightSwift
+        product: HighlightSwift
+      - package: iosMath
+        product: iosMath
     sources:
       - path: PersonalAssistant
         excludes:
