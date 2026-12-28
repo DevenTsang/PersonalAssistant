@@ -70,6 +70,7 @@ final class VoiceLoopProbe {
     // ASR (asrLock guarded arrays; analyzer objects main/start-stop)
     private var analyzer: SpeechAnalyzer?
     private var asrFormat: AVAudioFormat?
+    private var asrConverter: AVAudioConverter?
     private var asrContinuation: AsyncStream<AnalyzerInput>.Continuation?
     private var asrTask: Task<Void, Never>?
     private var asrFinalParts: [String] = []
@@ -297,11 +298,18 @@ final class VoiceLoopProbe {
             log.log("LOOP: no compatible ASR audio format")
             return false
         }
-        guard fmt.sampleRate == 16000, fmt.channelCount == 1, fmt.commonFormat == .pcmFormatFloat32, !fmt.isInterleaved else {
+        guard fmt.sampleRate == 16000, fmt.channelCount == 1, fmt.commonFormat == .pcmFormatFloat32 else {
             log.log("LOOP: unsupported ASR format \(fmt.sampleRate)Hz/\(fmt.channelCount)ch fmt=\(fmt.commonFormat.rawValue) interleaved=\(fmt.isInterleaved)")
             return false
         }
+        log.log("LOOP: ASR format \(fmt.sampleRate)Hz/\(fmt.channelCount)ch fmt=\(fmt.commonFormat.rawValue) interleaved=\(fmt.isInterleaved)")
         asrFormat = fmt
+        if fmt.isInterleaved != targetFormat.isInterleaved {
+            asrConverter = AVAudioConverter(from: targetFormat, to: fmt)
+            if asrConverter == nil { log.log("LOOP: failed to create ASR layout converter") }
+        } else {
+            asrConverter = nil
+        }
         let an = SpeechAnalyzer(modules: [tr])
         analyzer = an
         asrLock.lock()
@@ -580,13 +588,18 @@ final class VoiceLoopProbe {
 
     private func feedASR(_ samples: [Float], startIndex: Int) {
         guard let cont = asrContinuation, let fmt = asrFormat,
-              let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(samples.count)),
+              let buf = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: AVAudioFrameCount(samples.count)),
               let dst = buf.floatChannelData?[0] else { return }
         buf.frameLength = AVAudioFrameCount(samples.count)
         samples.withUnsafeBufferPointer { ptr in
             if let base = ptr.baseAddress { dst.update(from: base, count: samples.count) }
         }
-        cont.yield(AnalyzerInput(buffer: buf, bufferStartTime: CMTime(value: Int64(startIndex), timescale: 16000)))
+        var out: AVAudioPCMBuffer = buf
+        if let conv = asrConverter {
+            guard let converted = AudioUtil.convert(buf, using: conv, to: fmt) else { return }
+            out = converted
+        }
+        cont.yield(AnalyzerInput(buffer: out, bufferStartTime: CMTime(value: Int64(startIndex), timescale: 16000)))
     }
 
     private func feedVADListening(_ samples: [Float]) {
