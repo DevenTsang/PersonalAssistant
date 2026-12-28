@@ -9,6 +9,7 @@ final class ProbeModel: ObservableObject {
     private lazy var audio = AudioProbe(log: log)
     private lazy var kws = KWSProbe(log: log)
     private lazy var speaker = SpeakerProbe(log: log)
+    private lazy var voice = VoiceLoopProbe(log: log)
 
     @Published var sseBusy = false
     @Published var asrRunning = false
@@ -16,6 +17,10 @@ final class ProbeModel: ObservableObject {
     @Published var kwsRunning = false
     @Published var speakerBusy = false
     @Published var sessionId = ""
+    @Published var voiceRunning = false
+    @Published var voiceState = "stopped"
+    @Published var voiceText = ""
+    @Published var voiceBusy = false
 
     func runSSE(baseURL: String, cookie: String, userId: String, message: String) async {
         sseBusy = true
@@ -96,6 +101,44 @@ final class ProbeModel: ObservableObject {
     func aecStop() {
         audio.stop()
         aecRunning = false
+    }
+
+    func toggleVoice(baseURL: String, cookie: String, userId: String) async {
+        if voiceRunning {
+            voiceBusy = true
+            await voice.stop()
+            voiceRunning = false
+            voiceState = "stopped"
+            voiceBusy = false
+            return
+        }
+        if aecRunning { aecStop() }
+        if kwsRunning { kws.stop(); kwsRunning = false }
+        if asrRunning { await speechStop() }
+        voiceBusy = true
+        voice.onState = { [weak self] s in
+            Task { @MainActor in self?.voiceState = s }
+        }
+        voice.onText = { [weak self] t in
+            Task { @MainActor in self?.voiceText = t }
+        }
+        voice.onSessionId = { [weak self] sid in
+            Task { @MainActor in self?.sessionId = sid }
+        }
+        voiceText = ""
+        let ok = await voice.start(baseURL: baseURL, cookie: cookie, userId: userId, sessionId: sessionId)
+        voiceRunning = ok
+        if !ok {
+            voiceState = "stopped"
+            voiceText = ""
+        }
+        voiceBusy = false
+    }
+
+    func voiceEnroll() async {
+        voiceBusy = true
+        _ = await voice.enrollOwner()
+        voiceBusy = false
     }
 }
 
@@ -215,11 +258,35 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Section("M0.3 语音闭环（单 VPIO 引擎）") {
+                    Text("状态：\(model.voiceState)")
+                        .font(.caption)
+                        .foregroundStyle(model.voiceRunning ? .primary : .secondary)
+                    Button(model.voiceRunning ? "停止语音闭环" : "启动语音闭环") {
+                        Task {
+                            await model.toggleVoice(baseURL: baseURL, cookie: auth.cookieHeader, userId: userId)
+                        }
+                    }
+                    .disabled(model.voiceBusy)
+                    Button("闭环内注册机主（3s）") {
+                        Task { await model.voiceEnroll() }
+                    }
+                    .disabled(!model.voiceRunning || model.voiceBusy || model.voiceState != "idle")
+                    if !model.voiceText.isEmpty {
+                        Text(model.voiceText)
+                            .font(.callout)
+                            .textSelection(.enabled)
+                    }
+                    Text("启动后说「你好小助手」唤醒 → 说一句指令 → VAD 端点定稿 → 声纹门控 → /run_sse → 同引擎播报；播报中开口可打断。需先完成 Keycloak 登录。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("日志") {
                     LogView(log: model.log)
                 }
             }
-            .navigationTitle("PA 探针 M0.2")
+            .navigationTitle("PA 探针 M0.3")
             .sheet(isPresented: $showLogin) {
                 NavigationStack {
                     WebLoginView(url: URL(string: loginURL) ?? URL(string: "https://deventsang.dynv6.net:7902/login")!) {

@@ -5,7 +5,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$ROOT/ios/PersonalAssistant/Models"
 KWS_DIR="$DEST/kws"
 SPK_DIR="$DEST/campplus"
-mkdir -p "$KWS_DIR" "$SPK_DIR"
+VAD_DIR="$DEST/vad"
+mkdir -p "$KWS_DIR" "$SPK_DIR" "$VAD_DIR"
 
 if command -v sha256sum >/dev/null 2>&1; then
   SHA256="sha256sum"
@@ -49,5 +50,17 @@ else
   echo "$SPK_SHA  $SPK_FILE" | $SHA256 -c -
 fi
 
+# --- Silero VAD (16k) ---
+VAD_FILE="$VAD_DIR/silero_vad.onnx"
+VAD_SHA="9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+if [ -f "$VAD_FILE" ] && echo "$VAD_SHA  $VAD_FILE" | $SHA256 -c - >/dev/null 2>&1; then
+  echo "Silero VAD already present and verified, skip download"
+else
+  VAD_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+  rm -f "$VAD_FILE"
+  curl -fsSL "$VAD_URL" -o "$VAD_FILE"
+  echo "$VAD_SHA  $VAD_FILE" | $SHA256 -c -
+fi
+
 echo "models ready:"
-ls -lh "$KWS_DIR" "$SPK_DIR"
+ls -lh "$KWS_DIR" "$SPK_DIR" "$VAD_DIR"

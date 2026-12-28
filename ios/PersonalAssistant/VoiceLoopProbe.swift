@@ -1,0 +1,1003 @@
+import Foundation
+import AVFoundation
+import CoreMedia
+import Speech
+import SherpaOnnx
+
+/// M0.3 integrated voice loop probe on ONE VPIO-enabled AVAudioEngine:
+/// KWS wake -> VAD endpoint -> SpeechAnalyzer final -> CAM++ gate -> /run_sse -> TTS on same engine -> barge-in.
+final class VoiceLoopProbe {
+    enum LoopState: String {
+        case stopped, idle, listening, finalizing, thinking, speaking, enrolling
+    }
+
+    private struct Config {
+        var baseURL = ""
+        var cookie = ""
+        var userId = ""
+    }
+
+    private let log: ProbeLog
+    private let engine = AVAudioEngine()
+    private let player = AVAudioPlayerNode()
+    private let synth = AVSpeechSynthesizer()
+    private let targetFormat = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
+    private let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+    private let audioQueue = DispatchQueue(label: "pa.voice.audioQueue")
+    private let ttsQueue = DispatchQueue(label: "pa.voice.ttsQueue")
+    private let lock = NSLock()
+    private let asrLock = NSLock()
+
+    // guarded by lock
+    private var state: LoopState = .stopped
+    private var config = Config()
+    private var sessionId = ""
+    private var running = false
+    private var chatTask: Task<Void, Never>?
+    private var ownerEmbedding: [Float]?
+    private var activeTTSGen = 0
+    private var ttsGenCounter = 0
+
+    // UI callbacks (invoked on main)
+    var onState: ((String) -> Void)?
+    var onText: ((String) -> Void)?
+    var onSessionId: ((String) -> Void)?
+
+    // main-thread engine lifecycle
+    private var configObserver: NSObjectProtocol?
+    private var playerAttached = false
+    private var restarting = false
+    private var restartAttempts = 0
+    private var ttsWarmed = false
+
+    // audioQueue-confined
+    private var converter: AVAudioConverter?
+    private var converterSrcRate: Double = 0
+    private var spotter: SherpaOnnxKeywordSpotterWrapper?
+    private var vad: SherpaOnnxVoiceActivityDetectorWrapper?
+    private var vadStream: SherpaOnnxOnlineStreamWrapper?
+    private var sampleClock = 0
+    private var turnStartSample = 0
+    private var lastVadDetected = false
+    private var speakingStart = Date.distantPast
+    private var lastBargeLog = Date.distantPast
+    private var bargeSpeechMs = 0
+    private var enrollBuffer: [Float] = []
+    private let bargeInStartGate: TimeInterval = 0.4
+    private let bargeInSustainedMs = 250
+    private let bargeInDbThreshold: Double = -40.0
+    private let spkThreshold: Float = 0.55
+
+    // ASR (asrLock guarded arrays; analyzer objects main/start-stop)
+    private var analyzer: SpeechAnalyzer?
+    private var asrFormat: AVAudioFormat?
+    private var asrContinuation: AsyncStream<AnalyzerInput>.Continuation?
+    private var asrTask: Task<Void, Never>?
+    private var asrFinalParts: [String] = []
+    private var asrVolatile = ""
+    private var turnFinalBaseline = 0
+
+    // CAM++
+    private var extractor: SherpaOnnxSpeakerEmbeddingExtractorWrapper?
+
+    // ttsQueue-confined
+    private var ttsChunks: [String] = []
+    private var ttsIndex = 0
+    private var ttsOutstanding = 0
+    private var ttsSynthDoneAll = true
+
+    init(log: ProbeLog) {
+        self.log = log
+    }
+
+    // MARK: - guarded helpers
+
+    private func getState() -> LoopState {
+        lock.lock(); defer { lock.unlock() }
+        return state
+    }
+
+    private func isRunning() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return running
+    }
+
+    private func setRunning(_ value: Bool) {
+        lock.lock(); running = value; lock.unlock()
+    }
+
+    private func getConfig() -> Config {
+        lock.lock(); defer { lock.unlock() }
+        return config
+    }
+
+    private func getSessionId() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return sessionId
+    }
+
+    private func setSessionId(_ sid: String) {
+        lock.lock(); sessionId = sid; lock.unlock()
+    }
+
+    private func getOwnerEmbedding() -> [Float]? {
+        lock.lock(); defer { lock.unlock() }
+        return ownerEmbedding
+    }
+
+    private func setOwnerEmbedding(_ embedding: [Float]) {
+        lock.lock(); ownerEmbedding = embedding; lock.unlock()
+    }
+
+    private func getActiveTTSGen() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return activeTTSGen
+    }
+
+    private func setActiveTTSGen(_ value: Int) {
+        lock.lock(); activeTTSGen = value; lock.unlock()
+    }
+
+    private func nextTTSGen() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        ttsGenCounter += 1
+        activeTTSGen = ttsGenCounter
+        return ttsGenCounter
+    }
+
+    private func setChatTask(_ task: Task<Void, Never>?) {
+        lock.lock(); chatTask = task; lock.unlock()
+    }
+
+    private func cancelChat() {
+        lock.lock(); let task = chatTask; chatTask = nil; lock.unlock()
+        task?.cancel()
+    }
+
+    private func transition(to new: LoopState, reason: String) {
+        lock.lock()
+        let old = state
+        if old == new { lock.unlock(); return }
+        state = new
+        lock.unlock()
+        log.log("LOOP: \(old.rawValue) -> \(new.rawValue) (\(reason))")
+        DispatchQueue.main.async { [weak self] in self?.onState?(new.rawValue) }
+        audioQueue.async { [weak self] in self?.onStateChangedOnAudioQueue(new: new) }
+    }
+
+    private func onStateChangedOnAudioQueue(new: LoopState) {
+        switch new {
+        case .listening:
+            resetVAD()
+            spotter?.reset()
+            turnStartSample = sampleClock
+            asrLock.lock()
+            turnFinalBaseline = asrFinalParts.count
+            let baseline = turnFinalBaseline
+            asrLock.unlock()
+            log.log("LOOP: listening turnStartSample=\(turnStartSample) asrBaseline=\(baseline)")
+        case .idle:
+            resetVAD()
+            spotter?.reset()
+        case .speaking:
+            resetVAD()
+            speakingStart = Date()
+            bargeSpeechMs = 0
+            lastBargeLog = Date.distantPast
+        case .stopped, .enrolling, .finalizing, .thinking:
+            resetVAD()
+        }
+    }
+
+    private func resetVAD() {
+        guard let vad else { return }
+        if vadStream == nil { vadStream = vad.createStream() }
+        if let vs = vadStream {
+            vad.reset(stream: vs)
+        }
+        lastVadDetected = false
+    }
+
+    // MARK: - models / paths
+
+    private func modelPath(_ sub: String, _ name: String) -> String? {
+        guard let base = Bundle.main.resourceURL?.appendingPathComponent("Models/\(sub)") else { return nil }
+        let path = base.appendingPathComponent(name).path
+        return FileManager.default.fileExists(atPath: path) ? path : nil
+    }
+
+    private func loadKWS() -> Bool {
+        guard let encoder = modelPath("kws", "encoder.int8.onnx"),
+              let decoder = modelPath("kws", "decoder.onnx"),
+              let joiner = modelPath("kws", "joiner.int8.onnx"),
+              let tokens = modelPath("kws", "tokens.txt"),
+              let keywords = modelPath("kws", "keywords.txt") else {
+            log.log("KWS: model files missing in bundle Models/kws")
+            return false
+        }
+        let transducer = sherpaOnnxOnlineTransducerModelConfig(encoder: encoder, decoder: decoder, joiner: joiner)
+        let modelConfig = sherpaOnnxOnlineModelConfig(tokens: tokens, transducer: transducer, numThreads: 1)
+        let featConfig = sherpaOnnxFeatureConfig(sampleRate: 16000, featureDim: 80)
+        var cfg = sherpaOnnxKeywordSpotterConfig(
+            featConfig: featConfig, modelConfig: modelConfig, keywordsFile: keywords,
+            maxActivePaths: 4, numTrailingBlanks: 1, keywordsScore: 1.0, keywordsThreshold: 0.25)
+        spotter = SherpaOnnxKeywordSpotterWrapper(config: &cfg)
+        log.log("KWS: loaded model")
+        return true
+    }
+
+    private func loadVAD() -> Bool {
+        guard let model = modelPath("vad", "silero_vad.onnx") else {
+            log.log("VAD: model missing in bundle Models/vad/silero_vad.onnx")
+            return false
+        }
+        let silero = sherpaOnnxSileroVadModelConfig(
+            model: model, threshold: 0.5, minSilenceDuration: 0.8,
+            minSpeechDuration: 0.25, windowSize: 512, maxSpeechDuration: 30.0)
+        let vadConfig = sherpaOnnxVadModelConfig(
+            sileroVad: silero, sampleRate: 16000, numThreads: 1, provider: "cpu", debug: 0)
+        var cfg = vadConfig
+        vad = SherpaOnnxVoiceActivityDetectorWrapper(config: &cfg, buffer_size_in_seconds: 60)
+        log.log("VAD: loaded silero model (threshold=0.5 silence=0.8s minSpeech=0.25s)")
+        return true
+    }
+
+    private func loadCAMPP() -> Bool {
+        guard let model = modelPath("campplus", "campplus_zh_en_advanced.onnx") else {
+            log.log("SPK: model missing in bundle Models/campplus")
+            return false
+        }
+        var cfg = sherpaOnnxSpeakerEmbeddingExtractorConfig(model: model, numThreads: 1)
+        extractor = SherpaOnnxSpeakerEmbeddingExtractorWrapper(config: &cfg)
+        log.log("SPK: extractor loaded, dim=\(extractor?.dim ?? 0)")
+        return true
+    }
+
+    private func computeEmbedding(_ samples: [Float]) -> [Float] {
+        guard let extractor else { return [] }
+        let stream = extractor.createStream()
+        stream.acceptWaveform(samples: samples, sampleRate: 16000)
+        stream.inputFinished()
+        return extractor.compute(stream: stream)
+    }
+
+    // MARK: - start / stop
+
+    func start(baseURL: String, cookie: String, userId: String, sessionId: String) async -> Bool {
+        guard !isRunning() else { return true }
+        lock.lock()
+        config = Config(baseURL: baseURL, cookie: cookie, userId: userId)
+        self.sessionId = sessionId
+        lock.unlock()
+
+        let granted = await AudioUtil.requestMicPermission()
+        guard granted else {
+            log.log("LOOP: microphone permission denied")
+            return false
+        }
+        guard loadKWS(), loadVAD(), loadCAMPP() else { return false }
+
+        guard SpeechTranscriber.isAvailable else {
+            log.log("LOOP: SpeechTranscriber unavailable")
+            return false
+        }
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "zh-CN")) else {
+            log.log("LOOP: zh-CN unsupported")
+            return false
+        }
+        let tr = SpeechTranscriber(locale: locale, transcriptionOptions: [],
+                                   reportingOptions: [.volatileResults, .fastResults],
+                                   attributeOptions: [.audioTimeRange])
+        do {
+            if let req = try await AssetInventory.assetInstallationRequest(supporting: [tr]) {
+                log.log("LOOP: installing ASR asset...")
+                try await req.downloadAndInstall()
+                log.log("LOOP: ASR asset installed")
+            }
+        } catch {
+            log.log("LOOP: ASR asset error \(error.localizedDescription)")
+            return false
+        }
+        guard let fmt = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [tr]) else {
+            log.log("LOOP: no compatible ASR audio format")
+            return false
+        }
+        guard fmt.sampleRate == 16000, fmt.channelCount == 1, fmt.commonFormat == .pcmFormatFloat32, !fmt.isInterleaved else {
+            log.log("LOOP: unsupported ASR format \(fmt.sampleRate)Hz/\(fmt.channelCount)ch fmt=\(fmt.commonFormat.rawValue) interleaved=\(fmt.isInterleaved)")
+            return false
+        }
+        asrFormat = fmt
+        let an = SpeechAnalyzer(modules: [tr])
+        analyzer = an
+        asrLock.lock()
+        asrFinalParts = []
+        asrVolatile = ""
+        turnFinalBaseline = 0
+        asrLock.unlock()
+        let (stream, cont) = AsyncStream<AnalyzerInput>.makeStream()
+        asrContinuation = cont
+        asrTask = Task { [weak self, tr] in
+            do {
+                for try await result in tr.results {
+                    let piece = String(result.text.characters)
+                    let isFinal = result.isFinal
+                    self?.applyASRResult(piece: piece, isFinal: isFinal)
+                }
+            } catch {
+                self?.log.log("ASR: results error \(error.localizedDescription)")
+            }
+        }
+
+        restartAttempts = 0
+        restarting = false
+        setRunning(true)
+        guard setupSessionAndEngine() else {
+            setRunning(false)
+            asrContinuation?.finish()
+            asrTask?.cancel()
+            return false
+        }
+        do {
+            try await an.start(inputSequence: stream)
+        } catch {
+            log.log("LOOP: analyzer start error \(error.localizedDescription)")
+            setRunning(false)
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            asrContinuation?.finish()
+            asrTask?.cancel()
+            return false
+        }
+        transition(to: .idle, reason: "started")
+        if !ttsWarmed {
+            ttsWarmed = true
+            ttsQueue.async { [weak self] in
+                guard let self else { return }
+                let u = AVSpeechUtterance(string: "你好")
+                u.voice = self.bestZhVoice() ?? AVSpeechSynthesisVoice(language: "zh-CN")
+                self.synth.write(u) { _ in }
+            }
+            log.log("TTS: prewarm started")
+        }
+        log.log("LOOP: started (say 你好小助手 to wake; then speak a command)")
+        return true
+    }
+
+    private func applyASRResult(piece: String, isFinal: Bool) {
+        asrLock.lock()
+        if isFinal {
+            if !piece.isEmpty { asrFinalParts.append(piece) }
+            asrVolatile = ""
+        } else {
+            asrVolatile = piece
+        }
+        asrLock.unlock()
+        if isFinal {
+            log.log("ASR: FINAL len=\(piece.count) \(piece.prefix(60))")
+        }
+    }
+
+    private func setupSessionAndEngine() -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+            try session.setActive(true)
+        } catch {
+            log.log("LOOP: session error \(error.localizedDescription)")
+            return false
+        }
+        let outputs = session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+        log.log("LOOP: route outputs=\(outputs)")
+
+        if let old = configObserver {
+            NotificationCenter.default.removeObserver(old)
+        }
+        configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.log.log("LOOP: configuration change (running=\(self.isRunning()), engine.isRunning=\(self.engine.isRunning))")
+            self.handleConfigurationChange()
+        }
+
+        if !playerAttached {
+            engine.attach(player)
+            playerAttached = true
+        }
+        engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
+        do {
+            try engine.inputNode.setVoiceProcessingEnabled(true)
+            log.log("LOOP: voice processing enabled=\(engine.inputNode.isVoiceProcessingEnabled)")
+        } catch {
+            log.log("LOOP: setVoiceProcessingEnabled error \(error.localizedDescription)")
+        }
+        return configureTapAndStart(prefix: "started")
+    }
+
+    private func configureTapAndStart(prefix: String) -> Bool {
+        let input = engine.inputNode
+        let micFormat = input.outputFormat(forBus: 0)
+        log.log("LOOP: \(prefix) mic=\(micFormat.sampleRate)Hz/\(micFormat.channelCount)ch -> 16000Hz/1ch")
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 4800, format: micFormat) { [weak self] buffer, _ in
+            guard let self, let data = buffer.floatChannelData?[0] else { return }
+            let count = Int(buffer.frameLength)
+            guard count > 0 else { return }
+            let copy = Array(UnsafeBufferPointer(start: data, count: count))
+            let fmt = buffer.format
+            self.audioQueue.async { self.processRaw(copy, format: fmt) }
+        }
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            log.log("LOOP: engine start error \(error.localizedDescription)")
+            input.removeTap(onBus: 0)
+            return false
+        }
+        log.log("LOOP: engine.start ok isRunning=\(engine.isRunning)")
+        return true
+    }
+
+    private func handleConfigurationChange() {
+        guard isRunning(), !restarting else { return }
+        restarting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            self?.restartEngineAfterConfigurationChange()
+        }
+    }
+
+    private func restartEngineAfterConfigurationChange() {
+        defer { restarting = false }
+        guard isRunning() else { return }
+        restartAttempts += 1
+        if restartAttempts > 5 {
+            log.log("LOOP: too many configuration changes (\(restartAttempts)), giving up")
+            return
+        }
+        if engine.isRunning { engine.stop() }
+        engine.disconnectNodeOutput(player)
+        engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
+        audioQueue.async { [weak self] in
+            self?.converter = nil
+            self?.converterSrcRate = 0
+        }
+        if configureTapAndStart(prefix: "restart#\(restartAttempts)") {
+            log.log("LOOP: engine restarted, engine.isRunning=\(engine.isRunning)")
+        }
+    }
+
+    func stop() async {
+        guard isRunning() else { return }
+        setRunning(false)
+        transition(to: .stopped, reason: "stop")
+        setChatTask(nil)
+        cancelChat()
+        stopSpeech()
+        if let observer = configObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configObserver = nil
+        }
+        engine.inputNode.removeTap(onBus: 0)
+        try? engine.inputNode.setVoiceProcessingEnabled(false)
+        engine.stop()
+        asrContinuation?.finish()
+        asrContinuation = nil
+        if let analyzer {
+            await analyzer.cancelAndFinishNow()
+        }
+        asrTask?.cancel()
+        asrTask = nil
+        DispatchQueue.main.async { [weak self] in self?.onText?("") }
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        log.log("LOOP: stopped")
+    }
+
+    // MARK: - enrollment (owner voiceprint, memory only)
+
+    func enrollOwner() async -> Bool {
+        guard isRunning(), getState() == .idle else {
+            log.log("LOOP: enroll requires running and idle state")
+            return false
+        }
+        transition(to: .enrolling, reason: "enroll owner")
+        audioQueue.sync { self.enrollBuffer = [] }
+        log.log("SPK: enroll recording 3.0s ...")
+        let t0 = Date()
+        try? await Task.sleep(for: .seconds(3.0))
+        let samples: [Float] = audioQueue.sync {
+            let s = self.enrollBuffer
+            self.enrollBuffer = []
+            return s
+        }
+        guard isRunning() else { return false }
+        let captured = Date()
+        log.log(String(format: "SPK: captured %.2fs in %.2fs, computing embedding...", Double(samples.count) / 16000.0, captured.timeIntervalSince(t0)))
+        let emb = computeEmbedding(samples)
+        if emb.isEmpty {
+            log.log("SPK: embedding empty")
+            transition(to: .idle, reason: "enroll failed")
+            return false
+        }
+        let norm = sqrt(emb.reduce(0) { $0 + $1 * $1 })
+        setOwnerEmbedding(emb)
+        log.log(String(format: "SPK: owner enrolled dim=%d norm=%.3f (memory only); gate threshold=%.2f", emb.count, norm, spkThreshold))
+        transition(to: .idle, reason: "enrolled")
+        return true
+    }
+
+    // MARK: - audioQueue data plane
+
+    private func processRaw(_ raw: [Float], format: AVAudioFormat) {
+        if converter == nil || converterSrcRate != format.sampleRate {
+            converter = AVAudioConverter(from: format, to: targetFormat)
+            converterSrcRate = format.sampleRate
+        }
+        guard let conv = converter,
+              let inBuf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(raw.count)),
+              let dst = inBuf.floatChannelData?[0] else { return }
+        inBuf.frameLength = AVAudioFrameCount(raw.count)
+        raw.withUnsafeBufferPointer { ptr in
+            if let base = ptr.baseAddress { dst.update(from: base, count: raw.count) }
+        }
+        guard let out = AudioUtil.convert(inBuf, using: conv, to: targetFormat),
+              let src = out.floatChannelData?[0] else { return }
+        let samples = Array(UnsafeBufferPointer(start: src, count: Int(out.frameLength)))
+        handle16k(samples)
+    }
+
+    private func handle16k(_ samples: [Float]) {
+        guard !samples.isEmpty else { return }
+        let st = getState()
+        let start = sampleClock
+        sampleClock += samples.count
+        switch st {
+        case .enrolling:
+            enrollBuffer.append(contentsOf: samples)
+        case .idle:
+            feedKWS(samples)
+        case .listening:
+            feedASR(samples, startIndex: start)
+            feedVADListening(samples)
+        case .speaking:
+            feedVADSpeaking(samples)
+        case .stopped, .finalizing, .thinking:
+            break
+        }
+    }
+
+    private func feedKWS(_ samples: [Float]) {
+        guard let spotter else { return }
+        spotter.acceptWaveform(samples: samples)
+        while spotter.isReady() {
+            spotter.decode()
+            let keyword = spotter.getResult().keyword
+            if !keyword.isEmpty {
+                spotter.reset()
+                if getState() == .idle {
+                    log.log("LOOP: KWS DETECTED \"\(keyword)\"")
+                    transition(to: .listening, reason: "KWS \(keyword)")
+                }
+                return
+            }
+        }
+    }
+
+    private func feedASR(_ samples: [Float], startIndex: Int) {
+        guard let cont = asrContinuation, let fmt = asrFormat,
+              let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(samples.count)),
+              let dst = buf.floatChannelData?[0] else { return }
+        buf.frameLength = AVAudioFrameCount(samples.count)
+        samples.withUnsafeBufferPointer { ptr in
+            if let base = ptr.baseAddress { dst.update(from: base, count: samples.count) }
+        }
+        cont.yield(AnalyzerInput(buffer: buf, bufferStartTime: CMTime(value: Int64(startIndex), timescale: 16000)))
+    }
+
+    private func feedVADListening(_ samples: [Float]) {
+        guard let vad else { return }
+        if vadStream == nil { vadStream = vad.createStream() }
+        guard let vs = vadStream else { return }
+        vs.acceptWaveform(samples: samples, sampleRate: 16000)
+        while vad.isReady(stream: vs) {
+            vad.process(stream: vs)
+            let detected = vad.isSpeechDetected(stream: vs)
+            if detected != lastVadDetected {
+                lastVadDetected = detected
+                log.log("VAD: speechDetected=\(detected)")
+            }
+            while !vad.isEmpty(stream: vs) {
+                let seg = vad.front(stream: vs)
+                vad.pop(stream: vs)
+                let segSamples = seg.samples
+                let absEnd = turnStartSample + seg.start + seg.n
+                if getState() == .listening {
+                    log.log(String(format: "VAD: ENDPOINT start=%d n=%d dur=%.2fs", turnStartSample + seg.start, seg.n, Double(seg.n) / 16000.0))
+                    transition(to: .finalizing, reason: "VAD endpoint")
+                    Task { [weak self] in await self?.finishTurn(segment: segSamples, endSampleIndex: absEnd) }
+                }
+            }
+        }
+    }
+
+    private func feedVADSpeaking(_ samples: [Float]) {
+        let db = rmsDb(samples)
+        guard let vad else { return }
+        if vadStream == nil { vadStream = vad.createStream() }
+        guard let vs = vadStream else { return }
+        vs.acceptWaveform(samples: samples, sampleRate: 16000)
+        while vad.isReady(stream: vs) {
+            vad.process(stream: vs)
+            if vad.isSpeechDetected(stream: vs) {
+                bargeSpeechMs += 32
+            } else {
+                bargeSpeechMs = 0
+            }
+            while !vad.isEmpty(stream: vs) {
+                vad.pop(stream: vs)
+            }
+        }
+        let now = Date()
+        let elapsed = now.timeIntervalSince(speakingStart)
+        if now.timeIntervalSince(lastBargeLog) >= 0.5 {
+            lastBargeLog = now
+            log.log(String(format: "BARGE: playing in=%.1f dB speechMs=%d elapsed=%.2fs", db, bargeSpeechMs, elapsed))
+        }
+        if elapsed >= bargeInStartGate && bargeSpeechMs >= bargeInSustainedMs && db >= bargeInDbThreshold {
+            log.log(String(format: "BARGE_IN: triggered in=%.1f dB speechMs=%d elapsed=%.2fs", db, bargeSpeechMs, elapsed))
+            transition(to: .listening, reason: "barge-in")
+            Task { [weak self] in await self?.handleBargeIn() }
+        }
+    }
+
+    private func rmsDb(_ samples: [Float]) -> Double {
+        var sum: Float = 0
+        for v in samples { sum += v * v }
+        let rms = sqrt(sum / Float(max(samples.count, 1)))
+        return 20.0 * log10(Double(max(rms, 1e-6)))
+    }
+
+    // MARK: - turn: ASR final -> CAM++ gate -> SSE
+
+    private func finishTurn(segment: [Float], endSampleIndex: Int) async {
+        guard isRunning() else { return }
+        asrLock.lock()
+        let baseline = turnFinalBaseline
+        asrLock.unlock()
+
+        if let analyzer {
+            do {
+                try await analyzer.finalize(through: CMTime(value: Int64(endSampleIndex), timescale: 16000))
+            } catch {
+                log.log("LOOP: finalize error \(error.localizedDescription)")
+            }
+        }
+        var finalParts: [String] = []
+        var latestVolatile = ""
+        for _ in 0..<30 {
+            asrLock.lock()
+            finalParts = Array(asrFinalParts.dropFirst(baseline))
+            latestVolatile = asrVolatile
+            asrLock.unlock()
+            if !finalParts.isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        var finalText = finalParts.joined()
+        if finalText.isEmpty { finalText = latestVolatile }
+        finalText = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isRunning() else { return }
+        log.log("LOOP: ASR final line = \"\(finalText)\"")
+
+        let dur = Double(segment.count) / 16000.0
+        if let owner = getOwnerEmbedding() {
+            if dur >= 0.8 {
+                let emb = computeEmbedding(segment)
+                if emb.isEmpty {
+                    log.log("SPK: embedding empty")
+                } else {
+                    let score = AudioUtil.cosineSimilarity(owner, emb)
+                    log.log(String(format: "SPK: gate dur=%.2fs dim=%d score=%.3f threshold=%.2f -> %@", dur, emb.count, score, spkThreshold, score >= spkThreshold ? "PASS" : "REJECT"))
+                    if score < spkThreshold {
+                        log.log("LOOP: speaker rejected, back to idle")
+                        transition(to: .idle, reason: "speaker rejected")
+                        return
+                    }
+                }
+            } else {
+                log.log(String(format: "SPK: gate skipped, speech too short dur=%.2fs", dur))
+            }
+        } else {
+            log.log("SPK: gate skipped (no owner enrolled)")
+        }
+
+        guard !finalText.isEmpty else {
+            log.log("LOOP: empty ASR text, back to idle")
+            transition(to: .idle, reason: "empty ASR")
+            return
+        }
+        transition(to: .thinking, reason: "send /run_sse")
+        let task = Task { [weak self] in await self?.runChat(text: finalText) }
+        setChatTask(task)
+    }
+
+    // MARK: - /run_sse
+
+    private func publishText(_ text: String) {
+        DispatchQueue.main.async { [weak self] in self?.onText?(text) }
+    }
+
+    private func createSession(cfg: Config) async -> String? {
+        let base = cfg.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let encoded = cfg.userId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cfg.userId
+        guard let url = URL(string: base + "/apps/Personal_Assistant/users/\(encoded)/sessions") else {
+            log.log("SSE: invalid URL for create session")
+            return nil
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 30
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(cfg.cookie, forHTTPHeaderField: "Cookie")
+        req.httpBody = "{}".data(using: .utf8)
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            log.log("SSE: create session HTTP \(status)")
+            guard status == 200,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let id = obj["id"] as? String, !id.isEmpty else {
+                if status == 401 { log.log("SSE: 401 未登录或 cookie 过期，请重新 Keycloak 登录") }
+                return nil
+            }
+            log.log("SSE: created sessionId=\(id)")
+            return id
+        } catch {
+            log.log("SSE: create session error \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    private func fmt(_ v: TimeInterval) -> String { String(format: "%.2f", v) }
+
+    private func runChat(text: String) async {
+        guard isRunning(), getState() == .thinking else { return }
+        let cfg = getConfig()
+        guard !cfg.cookie.isEmpty else {
+            log.log("SSE: no cookie, login with Keycloak first")
+            transition(to: .idle, reason: "no cookie")
+            return
+        }
+        var sid = getSessionId()
+        if sid.isEmpty {
+            guard let created = await createSession(cfg: cfg) else {
+                transition(to: .idle, reason: "create session failed")
+                return
+            }
+            sid = created
+            setSessionId(created)
+            DispatchQueue.main.async { [weak self] in self?.onSessionId?(created) }
+        }
+        let base = cfg.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: base + "/run_sse") else {
+            log.log("SSE: invalid base URL")
+            transition(to: .idle, reason: "bad url")
+            return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 90
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        req.setValue(cfg.cookie, forHTTPHeaderField: "Cookie")
+        let body: [String: Any] = [
+            "app_name": "Personal_Assistant",
+            "user_id": cfg.userId,
+            "sessionId": sid,
+            "new_message": ["role": "user", "parts": [["text": text]]],
+            "streaming": true,
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        let t0 = Date()
+        var revealed = ""
+        var finalText = ""
+        var inPartial = false
+        var partialCount = 0
+        var finalCount = 0
+        log.log("SSE: POST /run_sse sessionId=\(sid.prefix(8))… text=\(text.prefix(30))")
+        do {
+            let (bytes, response) = try await URLSession.shared.bytes(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            log.log("SSE: HTTP \(status)")
+            guard status == 200 else {
+                if status == 401 { log.log("SSE: 401 未登录或 cookie 过期，请重新 Keycloak 登录") }
+                transition(to: .idle, reason: "SSE HTTP \(status)")
+                return
+            }
+            for try await line in bytes.lines {
+                try Task.checkCancellation()
+                guard line.hasPrefix("data:") else { continue }
+                let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                if payload.isEmpty || payload == "[DONE]" { continue }
+                guard let data = payload.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                let author = obj["author"] as? String ?? ""
+                if author == "user" { continue }
+                let partial = obj["partial"] as? Bool ?? false
+                var stepText = ""
+                if let content = obj["content"] as? [String: Any],
+                   let parts = content["parts"] as? [[String: Any]] {
+                    for part in parts {
+                        if part["thought"] as? Bool == true { continue }
+                        if let fc = part["functionCall"] as? [String: Any], let name = fc["name"] as? String {
+                            log.log("SSE: functionCall \(name)")
+                            continue
+                        }
+                        if let fr = part["functionResponse"] as? [String: Any], let name = fr["name"] as? String {
+                            log.log("SSE: functionResponse \(name)")
+                            continue
+                        }
+                        if let t = part["text"] as? String { stepText += t }
+                    }
+                }
+                if stepText.isEmpty { continue }
+                if partial {
+                    partialCount += 1
+                    if !inPartial { revealed = ""; inPartial = true }
+                    revealed += stepText
+                    publishText(revealed)
+                } else {
+                    finalCount += 1
+                    finalText = stepText
+                    revealed = stepText
+                    inPartial = false
+                    log.log("SSE: FINAL[\(finalCount)] at \(fmt(Date().timeIntervalSince(t0)))s len=\(stepText.count)")
+                    publishText(revealed)
+                }
+            }
+            log.log("SSE: done partial=\(partialCount) final=\(finalCount) total=\(fmt(Date().timeIntervalSince(t0)))s")
+        } catch is CancellationError {
+            log.log("SSE: cancelled")
+            return
+        } catch {
+            if Task.isCancelled {
+                log.log("SSE: cancelled")
+                return
+            }
+            log.log("SSE: error \(error.localizedDescription)")
+        }
+        if Task.isCancelled { return }
+        guard isRunning(), getState() == .thinking else { return }
+        let answer = (finalText.isEmpty ? revealed : finalText).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty else {
+            log.log("LOOP: empty reply, back to idle")
+            transition(to: .idle, reason: "empty reply")
+            return
+        }
+        log.log("LOOP: reply ready len=\(answer.count), speaking")
+        transition(to: .speaking, reason: "TTS start")
+        startSpeech(answer)
+    }
+
+    // MARK: - TTS on same engine
+
+    private func bestZhVoice() -> AVSpeechSynthesisVoice? {
+        let voices = AVSpeechSynthesisVoice.speechVoices()
+        return voices.first(where: { $0.language == "zh-CN" && $0.quality == .premium })
+            ?? voices.first(where: { $0.language == "zh-CN" && $0.quality == .enhanced })
+            ?? voices.first(where: { $0.language == "zh-CN" })
+            ?? voices.first(where: { $0.language.hasPrefix("zh") })
+    }
+
+    private func splitSentences(_ text: String) -> [String] {
+        let strong: Set<Character> = ["。", "！", "？", "；", "\n"]
+        let weak: Set<Character> = ["，", "、", ",", ".", ";", "!", "?"]
+        var chunks: [String] = []
+        var cur = ""
+        for ch in text {
+            cur.append(ch)
+            let limit = chunks.isEmpty ? 15 : 28
+            if strong.contains(ch) || (weak.contains(ch) && cur.count >= 8) || cur.count >= limit {
+                let trimmed = cur.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { chunks.append(trimmed) }
+                cur = ""
+            }
+        }
+        let rest = cur.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rest.isEmpty { chunks.append(rest) }
+        return chunks
+    }
+
+    private func startSpeech(_ text: String) {
+        let chunks = splitSentences(text)
+        guard !chunks.isEmpty else {
+            transition(to: .idle, reason: "empty TTS")
+            return
+        }
+        let gen = nextTTSGen()
+        log.log("TTS: start \(chunks.count) chunks: \(chunks.prefix(3).joined(separator: " | "))")
+        ttsQueue.async { [weak self] in
+            guard let self, self.getActiveTTSGen() == gen else { return }
+            self.ttsChunks = chunks
+            self.ttsIndex = 0
+            self.ttsOutstanding = 0
+            self.ttsSynthDoneAll = false
+            self.startNextChunk(gen: gen)
+        }
+    }
+
+    private func startNextChunk(gen: Int) {
+        guard getActiveTTSGen() == gen else { return }
+        if ttsIndex >= ttsChunks.count {
+            ttsSynthDoneAll = true
+            checkPlaybackFinished(gen: gen)
+            return
+        }
+        let chunk = ttsChunks[ttsIndex]
+        ttsIndex += 1
+        let u = AVSpeechUtterance(string: chunk)
+        u.voice = bestZhVoice() ?? AVSpeechSynthesisVoice(language: "zh-CN")
+        synth.write(u) { [weak self] buffer in
+            guard let self, let pcm = buffer as? AVAudioPCMBuffer else { return }
+            self.ttsQueue.async { self.onTTSBuffer(pcm, gen: gen) }
+        }
+    }
+
+    private func onTTSBuffer(_ pcm: AVAudioPCMBuffer, gen: Int) {
+        guard getActiveTTSGen() == gen else { return }
+        if pcm.frameLength == 0 {
+            startNextChunk(gen: gen)
+            return
+        }
+        guard let conv = AVAudioConverter(from: pcm.format, to: playbackFormat),
+              let out = AudioUtil.convert(pcm, using: conv, to: playbackFormat) else {
+            log.log("TTS: convert failed fmt=\(pcm.format.sampleRate)Hz fmt=\(pcm.format.commonFormat.rawValue)")
+            return
+        }
+        if engine.isRunning {
+            player.play()
+        }
+        ttsOutstanding += 1
+        player.scheduleBuffer(out, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            guard let self else { return }
+            self.ttsQueue.async { self.onBufferPlayed(gen: gen) }
+        }
+    }
+
+    private func onBufferPlayed(gen: Int) {
+        guard getActiveTTSGen() == gen else { return }
+        ttsOutstanding = max(0, ttsOutstanding - 1)
+        checkPlaybackFinished(gen: gen)
+    }
+
+    private func checkPlaybackFinished(gen: Int) {
+        guard getActiveTTSGen() == gen else { return }
+        if ttsSynthDoneAll && ttsOutstanding == 0 {
+            log.log("TTS: playback finished")
+            setActiveTTSGen(0)
+            if getState() == .speaking {
+                transition(to: .idle, reason: "TTS finished")
+            }
+        }
+    }
+
+    private func stopSpeech() {
+        let active = getActiveTTSGen() != 0
+        setActiveTTSGen(0)
+        ttsQueue.async { [weak self] in
+            guard let self else { return }
+            self.ttsChunks = []
+            self.ttsIndex = 0
+            self.ttsOutstanding = 0
+            self.ttsSynthDoneAll = true
+            if active {
+                _ = self.synth.stopSpeaking(at: .immediate)
+                self.player.stop()
+            }
+        }
+    }
+
+    private func handleBargeIn() async {
+        cancelChat()
+        stopSpeech()
+        log.log("LOOP: barge-in handled (TTS/SSE stopped, listening for new command)")
+    }
+}

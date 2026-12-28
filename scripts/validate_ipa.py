@@ -23,6 +23,7 @@ KWS_FILES = [
     "keywords.txt",
 ]
 CAMPP_FILES = ["campplus_zh_en_advanced.onnx"]
+VAD_FILES = ["silero_vad.onnx"]
 RESERVED_ROOT_DIRS = {"Resources", "__MACOSX"}
 ARM64_CPU_TYPE = 0x0100000C
 FAT_MAGIC = 0xCAFEBABE
@@ -142,6 +143,9 @@ def validate(ipa_path: str, skip_models: bool, require_kws: bool) -> list[str]:
                 for f in CAMPP_FILES:
                     if models_prefix + "campplus/" + f not in names:
                         errors.append(f"missing Models/campplus/{f}")
+                for f in VAD_FILES:
+                    if models_prefix + "vad/" + f not in names:
+                        errors.append(f"missing Models/vad/{f}")
 
         if not errors:
             print(f"OK {ipa_path}")
