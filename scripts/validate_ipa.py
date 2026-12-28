@@ -129,6 +129,9 @@ def validate(ipa_path: str, skip_models: bool, require_kws: bool) -> list[str]:
         for key in ("CFBundleShortVersionString", "CFBundleVersion"):
             if not info.get(key):
                 errors.append(f"Info.plist missing {key}")
+        bg_modes = info.get("UIBackgroundModes")
+        if not isinstance(bg_modes, list) or "audio" not in bg_modes:
+            errors.append("Info.plist missing UIBackgroundModes audio (needed for background wake)")
 
         # 3. models
         if not skip_models:

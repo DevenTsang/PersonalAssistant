@@ -21,6 +21,21 @@ final class ProbeModel: ObservableObject {
     @Published var voiceState = "stopped"
     @Published var voiceText = ""
     @Published var voiceBusy = false
+    @Published var backgroundWake = false
+
+    init() {
+        backgroundWake = UserDefaults.standard.bool(forKey: "pa.background_wake_enabled")
+    }
+
+    func setBackgroundWake(_ enabled: Bool) {
+        backgroundWake = enabled
+        UserDefaults.standard.set(enabled, forKey: "pa.background_wake_enabled")
+        voice.setBackgroundWakeEnabled(enabled)
+    }
+
+    func voiceSetAppActive(_ active: Bool) {
+        voice.setAppActive(active)
+    }
 
     func runSSE(baseURL: String, cookie: String, userId: String, message: String) async {
         sseBusy = true
@@ -126,6 +141,7 @@ final class ProbeModel: ObservableObject {
             Task { @MainActor in self?.sessionId = sid }
         }
         voiceText = ""
+        voice.setBackgroundWakeEnabled(backgroundWake)
         let ok = await voice.start(baseURL: baseURL, cookie: cookie, userId: userId, sessionId: sessionId)
         voiceRunning = ok
         if !ok {
@@ -145,6 +161,7 @@ final class ProbeModel: ObservableObject {
 struct ContentView: View {
     @StateObject private var model = ProbeModel()
     @StateObject private var auth = SessionAuth()
+    @Environment(\.scenePhase) private var scenePhase
     @State private var loginURL = "https://deventsang.dynv6.net:7902/login"
     @State private var baseURL = "https://deventsang.dynv6.net:7902"
     @State private var userId = "user@mate.local"
@@ -258,10 +275,14 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Section("M0.3 语音闭环（单 VPIO 引擎）") {
+                Section("M0.4 语音闭环（前台免唤醒 · 机主门控 · 后台唤醒）") {
                     Text("状态：\(model.voiceState)")
                         .font(.caption)
                         .foregroundStyle(model.voiceRunning ? .primary : .secondary)
+                    Toggle("后台唤醒（切后台/锁屏后监听「你好小助手」）", isOn: Binding(
+                        get: { model.backgroundWake },
+                        set: { model.setBackgroundWake($0) }
+                    ))
                     Button(model.voiceRunning ? "停止语音闭环" : "启动语音闭环") {
                         Task {
                             await model.toggleVoice(baseURL: baseURL, cookie: auth.cookieHeader, userId: userId)
@@ -271,13 +292,13 @@ struct ContentView: View {
                     Button("闭环内注册机主（3s）") {
                         Task { await model.voiceEnroll() }
                     }
-                    .disabled(!model.voiceRunning || model.voiceBusy || model.voiceState != "idle")
+                    .disabled(!model.voiceRunning || model.voiceBusy || !(model.voiceState == "idle" || model.voiceState == "listening"))
                     if !model.voiceText.isEmpty {
                         Text(model.voiceText)
                             .font(.callout)
                             .textSelection(.enabled)
                     }
-                    Text("启动后说「你好小助手」唤醒 → 说一句指令 → VAD 端点定稿 → 声纹门控 → /run_sse → 同引擎播报；播报中开口可打断。需先完成 Keycloak 登录。")
+                    Text("启动后无需唤醒词：先注册机主（3s，仅内存），之后直接说指令；仅机主声纹通过才上送。开启“后台唤醒”后切后台/锁屏保留 KWS，命中「你好小助手」进入对话；关闭则切后台释放音频会话，回前台自动恢复。后台期间麦克风指示常亮、耗电增加。需先完成 Keycloak 登录。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -286,7 +307,14 @@ struct ContentView: View {
                     LogView(log: model.log)
                 }
             }
-            .navigationTitle("PA 探针 M0.3.3")
+            .navigationTitle("PA 探针 M0.4")
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .background {
+                    model.voiceSetAppActive(false)
+                } else if newPhase == .active {
+                    model.voiceSetAppActive(true)
+                }
+            }
             .sheet(isPresented: $showLogin) {
                 NavigationStack {
                     WebLoginView(url: URL(string: loginURL) ?? URL(string: "https://deventsang.dynv6.net:7902/login")!) {

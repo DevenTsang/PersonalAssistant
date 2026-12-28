@@ -8,7 +8,7 @@ import SherpaOnnx
 /// KWS wake -> VAD endpoint -> SpeechAnalyzer final -> CAM++ gate -> /run_sse -> TTS on same engine -> barge-in.
 final class VoiceLoopProbe {
     enum LoopState: String {
-        case stopped, idle, listening, finalizing, thinking, speaking, enrolling
+        case stopped, idle, listening, finalizing, thinking, speaking, enrolling, suspended
     }
 
     private struct Config {
@@ -38,6 +38,11 @@ final class VoiceLoopProbe {
     private var ownerEmbedding: [Float]?
     private var activeTTSGen = 0
     private var ttsGenCounter = 0
+    private var appActive = true
+    private var backgroundWakeEnabled = false
+    private var audioSuspended = false
+    private var lastTapAt = Date()
+    private var zeroAudioSeconds: Double = 0
 
     // UI callbacks (invoked on main)
     var onState: ((String) -> Void)?
@@ -46,10 +51,15 @@ final class VoiceLoopProbe {
 
     // main-thread engine lifecycle
     private var configObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
+    private var mediaResetObserver: NSObjectProtocol?
     private var playerAttached = false
+    private var tapInstalled = false
     private var restarting = false
     private var restartAttempts = 0
     private var ttsWarmed = false
+    private var watchdogTimer: Timer?
 
     // audioQueue-confined
     private var converter: AVAudioConverter?
@@ -151,6 +161,25 @@ final class VoiceLoopProbe {
         lock.lock(); chatTask = task; lock.unlock()
     }
 
+    private func isAppActive() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return appActive
+    }
+
+    private func isBackgroundWakeEnabled() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return backgroundWakeEnabled
+    }
+
+    private func isAudioSuspended() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return audioSuspended
+    }
+
+    private func setAudioSuspended(_ value: Bool) {
+        lock.lock(); audioSuspended = value; lock.unlock()
+    }
+
     private func cancelChat() {
         lock.lock(); let task = chatTask; chatTask = nil; lock.unlock()
         task?.cancel()
@@ -175,6 +204,7 @@ final class VoiceLoopProbe {
             turnStartSample = sampleClock
             asrFedChunks = 0
             asrLock.lock()
+            asrVolatile = ""
             turnFinalBaseline = asrFinalParts.count
             let baseline = turnFinalBaseline
             asrLock.unlock()
@@ -187,6 +217,8 @@ final class VoiceLoopProbe {
             speakingStart = Date()
             bargeSpeechMs = 0
             lastBargeLog = Date.distantPast
+        case .suspended:
+            resetVAD()
         case .stopped, .enrolling, .finalizing, .thinking:
             resetVAD()
         }
@@ -195,6 +227,105 @@ final class VoiceLoopProbe {
     private func resetVAD() {
         vad?.reset()
         lastVadDetected = false
+    }
+
+    // MARK: - foreground/background lifecycle
+
+    func setBackgroundWakeEnabled(_ enabled: Bool) {
+        lock.lock(); backgroundWakeEnabled = enabled; lock.unlock()
+        log.log("LOOP: background wake enabled=\(enabled)")
+    }
+
+    func setAppActive(_ active: Bool) {
+        lock.lock()
+        let changed = appActive != active
+        appActive = active
+        lock.unlock()
+        guard changed else { return }
+        log.log("LOOP: app \(active ? "foreground" : "background") (backgroundWake=\(isBackgroundWakeEnabled()), state=\(getState().rawValue))")
+        guard isRunning() else { return }
+        if active {
+            if getState() == .suspended || isAudioSuspended() {
+                resumeAudio(reason: "foreground")
+            } else if getState() == .idle {
+                resumeListeningOrStandby(reason: "foreground")
+            }
+        } else {
+            if isBackgroundWakeEnabled() {
+                if getState() == .listening {
+                    transition(to: .idle, reason: "background KWS")
+                }
+            } else {
+                suspendAudioForBackground()
+            }
+        }
+    }
+
+    private func stopEngineForSuspension() {
+        removeTapIfInstalled()
+        try? engine.inputNode.setVoiceProcessingEnabled(false)
+        engine.stop()
+    }
+
+    private func suspendAudioForBackground() {
+        guard isRunning(), !isAudioSuspended() else { return }
+        log.log("LOOP: suspend audio (background wake off)")
+        cancelChat()
+        stopSpeech()
+        setAudioSuspended(true)
+        stopEngineForSuspension()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        transition(to: .suspended, reason: "background wake off")
+    }
+
+    private func resumeAudio(reason: String) {
+        guard isRunning() else { return }
+        log.log("LOOP: resume/reinit audio (\(reason)) state=\(getState().rawValue)")
+        restartAttempts = 0
+        restarting = false
+        if engine.isRunning {
+            stopEngineForSuspension()
+        } else {
+            removeTapIfInstalled()
+            try? engine.inputNode.setVoiceProcessingEnabled(false)
+        }
+        if setupSessionAndEngine(prefix: "resumed") {
+            log.log("LOOP: audio resumed")
+            resumeListeningOrStandby(reason: "resume audio: \(reason)")
+        } else {
+            setAudioSuspended(true)
+            transition(to: .suspended, reason: "resume audio failed")
+        }
+    }
+
+    private func resumeListeningOrStandby(reason: String) {
+        guard isRunning() else { return }
+        if isAudioSuspended() {
+            if !isAppActive() && isBackgroundWakeEnabled() {
+                DispatchQueue.main.async { [weak self] in self?.resumeAudio(reason: "standby") }
+            } else if getState() != .suspended {
+                transition(to: .suspended, reason: "\(reason): audio suspended")
+            }
+            return
+        }
+        if isAppActive() {
+            guard getOwnerEmbedding() != nil else {
+                if getState() != .idle {
+                    transition(to: .idle, reason: "\(reason): owner not enrolled")
+                    log.log("LOOP: owner not enrolled, waiting for enrollment (foreground wake-free disabled)")
+                }
+                return
+            }
+            if getState() != .listening {
+                transition(to: .listening, reason: reason)
+            }
+        } else if isBackgroundWakeEnabled() {
+            if getState() != .idle {
+                transition(to: .idle, reason: "\(reason): background KWS")
+            }
+        } else if getState() != .suspended {
+            transition(to: .suspended, reason: "\(reason): background wake off")
+        }
     }
 
     // MARK: - models / paths
@@ -346,6 +477,10 @@ final class VoiceLoopProbe {
         setRunning(true)
         guard setupSessionAndEngine() else {
             setRunning(false)
+            removeEngineObservers()
+            stopWatchdog()
+            removeTapIfInstalled()
+            setAudioSuspended(false)
             asrContinuation?.finish()
             asrTask?.cancel()
             return false
@@ -355,14 +490,24 @@ final class VoiceLoopProbe {
         } catch {
             log.log("LOOP: analyzer start error \(error.localizedDescription)")
             setRunning(false)
-            engine.inputNode.removeTap(onBus: 0)
+            removeEngineObservers()
+            stopWatchdog()
+            removeTapIfInstalled()
             engine.stop()
+            setAudioSuspended(false)
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             asrContinuation?.finish()
             asrTask?.cancel()
             return false
         }
-        transition(to: .idle, reason: "started")
+        startWatchdog()
+        if getOwnerEmbedding() == nil {
+            transition(to: .idle, reason: "started: owner not enrolled")
+            log.log("LOOP: started; owner not enrolled -> idle (tap 闭环内注册机主 to enroll, then foreground listening starts)")
+        } else {
+            resumeListeningOrStandby(reason: "started")
+            log.log("LOOP: started (foreground wake-free listening; say a command directly)")
+        }
         if !ttsWarmed {
             ttsWarmed = true
             ttsQueue.async { [weak self] in
@@ -373,7 +518,6 @@ final class VoiceLoopProbe {
             }
             log.log("TTS: prewarm started")
         }
-        log.log("LOOP: started (say 你好小助手 to wake; then speak a command)")
         return true
     }
 
@@ -391,25 +535,34 @@ final class VoiceLoopProbe {
         }
     }
 
-    private func setupSessionAndEngine() -> Bool {
+    private func setupSessionAndEngine(prefix: String = "started") -> Bool {
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
             try session.setActive(true)
         } catch {
             log.log("LOOP: session error \(error.localizedDescription)")
+            setAudioSuspended(true)
             return false
         }
+        setAudioSuspended(false)
         let outputs = session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
         log.log("LOOP: route outputs=\(outputs)")
 
-        if let old = configObserver {
-            NotificationCenter.default.removeObserver(old)
-        }
+        removeEngineObservers()
         configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
             guard let self else { return }
             self.log.log("LOOP: configuration change (running=\(self.isRunning()), engine.isRunning=\(self.engine.isRunning))")
             self.handleConfigurationChange()
+        }
+        interruptionObserver = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: .main) { [weak self] note in
+            self?.handleInterruption(note)
+        }
+        routeChangeObserver = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) { [weak self] note in
+            self?.handleRouteChange(note)
+        }
+        mediaResetObserver = NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main) { [weak self] _ in
+            self?.handleMediaServicesReset()
         }
 
         if !playerAttached {
@@ -424,14 +577,32 @@ final class VoiceLoopProbe {
         } catch {
             log.log("LOOP: setVoiceProcessingEnabled error \(error.localizedDescription)")
         }
-        return configureTapAndStart(prefix: "started")
+        return configureTapAndStart(prefix: prefix)
+    }
+
+    private func removeEngineObservers() {
+        let observers: [NSObjectProtocol?] = [configObserver, interruptionObserver, routeChangeObserver, mediaResetObserver]
+        for obj in observers {
+            if let obj { NotificationCenter.default.removeObserver(obj) }
+        }
+        configObserver = nil
+        interruptionObserver = nil
+        routeChangeObserver = nil
+        mediaResetObserver = nil
+    }
+
+    private func removeTapIfInstalled() {
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
     }
 
     private func configureTapAndStart(prefix: String) -> Bool {
         let input = engine.inputNode
         let micFormat = input.outputFormat(forBus: 0)
         log.log("LOOP: \(prefix) mic=\(micFormat.sampleRate)Hz/\(micFormat.channelCount)ch -> 16000Hz/1ch")
-        input.removeTap(onBus: 0)
+        removeTapIfInstalled()
         input.installTap(onBus: 0, bufferSize: 4800, format: micFormat) { [weak self] buffer, _ in
             guard let self, let data = buffer.floatChannelData?[0] else { return }
             let count = Int(buffer.frameLength)
@@ -440,34 +611,45 @@ final class VoiceLoopProbe {
             let fmt = buffer.format
             self.audioQueue.async { self.processRaw(copy, format: fmt) }
         }
+        tapInstalled = true
         engine.prepare()
         do {
             try engine.start()
         } catch {
             log.log("LOOP: engine start error \(error.localizedDescription)")
-            input.removeTap(onBus: 0)
+            removeTapIfInstalled()
             return false
         }
+        lock.lock()
+        lastTapAt = Date()
+        zeroAudioSeconds = 0
+        lock.unlock()
         log.log("LOOP: engine.start ok isRunning=\(engine.isRunning)")
         return true
     }
 
     private func handleConfigurationChange() {
-        guard isRunning(), !restarting else { return }
+        scheduleEngineRestart(reason: "configuration change")
+    }
+
+    private func scheduleEngineRestart(reason: String) {
+        guard isRunning(), !isAudioSuspended(), !restarting else { return }
         restarting = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            self?.restartEngineAfterConfigurationChange()
+            self?.restartEngine(reason: reason)
         }
     }
 
-    private func restartEngineAfterConfigurationChange() {
+    private func restartEngine(reason: String) {
         defer { restarting = false }
-        guard isRunning() else { return }
+        guard isRunning(), !isAudioSuspended() else { return }
         restartAttempts += 1
         if restartAttempts > 5 {
-            log.log("LOOP: too many configuration changes (\(restartAttempts)), giving up")
+            log.log("LOOP: too many engine restarts (\(restartAttempts), reason=\(reason)), giving up until foreground")
+            transition(to: .suspended, reason: "engine restart failed")
             return
         }
+        log.log("LOOP: engine restart#\(restartAttempts) reason=\(reason)")
         if engine.isRunning { engine.stop() }
         engine.disconnectNodeOutput(player)
         engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
@@ -480,19 +662,117 @@ final class VoiceLoopProbe {
         }
     }
 
+    private func handleInterruption(_ note: Notification) {
+        guard let info = note.userInfo,
+              let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        switch type {
+        case .began:
+            log.log("LOOP: interruption began")
+            cancelChat()
+            stopSpeech()
+            setAudioSuspended(true)
+            stopEngineForSuspension()
+            transition(to: .suspended, reason: "interruption began")
+        case .ended:
+            let rawOpt = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let opts = AVAudioSession.InterruptionOptions(rawValue: rawOpt)
+            let wasSuspended = info[AVAudioSessionInterruptionWasSuspendedKey] as? Bool ?? false
+            log.log("LOOP: interruption ended shouldResume=\(opts.contains(.shouldResume)) wasSuspended=\(wasSuspended) appActive=\(isAppActive()) bgWake=\(isBackgroundWakeEnabled())")
+            guard isRunning() else { return }
+            if wasSuspended {
+                log.log("LOOP: app was suspended by interruption; wait foreground to resume")
+                return
+            }
+            if opts.contains(.shouldResume) && (isAppActive() || isBackgroundWakeEnabled()) {
+                DispatchQueue.main.async { [weak self] in self?.resumeAudio(reason: "interruption ended") }
+            } else {
+                log.log("LOOP: interruption resume not recommended; waiting foreground")
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleRouteChange(_ note: Notification) {
+        guard let info = note.userInfo,
+              let raw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+        log.log("LOOP: route change reason=\(reason.rawValue) outputs=\(outputs)")
+        guard isRunning(), !isAudioSuspended(), getState() != .suspended else { return }
+        if reason == .oldDeviceUnavailable || reason == .newDeviceAvailable || reason == .routeConfigurationChange {
+            scheduleEngineRestart(reason: "route change \(reason.rawValue)")
+        }
+    }
+
+    private func handleMediaServicesReset() {
+        log.log("LOOP: media services reset")
+        guard isRunning() else { return }
+        cancelChat()
+        stopSpeech()
+        setAudioSuspended(true)
+        stopEngineForSuspension()
+        transition(to: .suspended, reason: "media services reset")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.isRunning() else { return }
+            if self.isAppActive() || self.isBackgroundWakeEnabled() {
+                self.resumeAudio(reason: "media services reset")
+            }
+        }
+    }
+
+    private func startWatchdog() {
+        stopWatchdog()
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.watchdogTick()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        watchdogTimer = timer
+    }
+
+    private func stopWatchdog() {
+        watchdogTimer?.invalidate()
+        watchdogTimer = nil
+    }
+
+    private func watchdogTick() {
+        guard isRunning(), !isAudioSuspended(), getState() != .suspended else { return }
+        guard engine.isRunning else {
+            log.log("WATCHDOG: engine.isRunning=false, restarting engine")
+            scheduleEngineRestart(reason: "watchdog-stopped")
+            return
+        }
+        lock.lock()
+        let since = Date().timeIntervalSince(lastTapAt)
+        let zero = zeroAudioSeconds
+        lock.unlock()
+        if since < 2.0 {
+            restartAttempts = 0
+            if zero >= 5.0 {
+                log.log(String(format: "WATCHDOG: all-zero audio for %.1fs, restarting engine", zero))
+                lock.lock(); zeroAudioSeconds = 0; lock.unlock()
+                scheduleEngineRestart(reason: "watchdog-zero")
+            }
+            return
+        }
+        log.log(String(format: "WATCHDOG: no audio buffer for %.1fs (engine.isRunning=true), restarting engine", since))
+        scheduleEngineRestart(reason: "watchdog-no-audio")
+    }
+
     func stop() async {
         guard isRunning() else { return }
         setRunning(false)
         transition(to: .stopped, reason: "stop")
         cancelChat()
         stopSpeech()
-        if let observer = configObserver {
-            NotificationCenter.default.removeObserver(observer)
-            configObserver = nil
-        }
-        engine.inputNode.removeTap(onBus: 0)
+        stopWatchdog()
+        removeEngineObservers()
+        restarting = false
+        removeTapIfInstalled()
         try? engine.inputNode.setVoiceProcessingEnabled(false)
         engine.stop()
+        setAudioSuspended(false)
         asrContinuation?.finish()
         asrContinuation = nil
         if let analyzer {
@@ -508,8 +788,9 @@ final class VoiceLoopProbe {
     // MARK: - enrollment (owner voiceprint, memory only)
 
     func enrollOwner() async -> Bool {
-        guard isRunning(), getState() == .idle else {
-            log.log("LOOP: enroll requires running and idle state")
+        let st = getState()
+        guard isRunning(), st == .idle || st == .listening else {
+            log.log("LOOP: enroll requires running and idle/listening state (state=\(st.rawValue))")
             return false
         }
         transition(to: .enrolling, reason: "enroll owner")
@@ -528,13 +809,13 @@ final class VoiceLoopProbe {
         let emb = computeEmbedding(samples)
         if emb.isEmpty {
             log.log("SPK: embedding empty")
-            transition(to: .idle, reason: "enroll failed")
+            resumeListeningOrStandby(reason: "enroll failed")
             return false
         }
         let norm = sqrt(emb.reduce(0) { $0 + $1 * $1 })
         setOwnerEmbedding(emb)
         log.log(String(format: "SPK: owner enrolled dim=%d norm=%.3f (memory only); gate threshold=%.2f", emb.count, norm, spkThreshold))
-        transition(to: .idle, reason: "enrolled")
+        resumeListeningOrStandby(reason: "enrolled")
         return true
     }
 
@@ -555,6 +836,20 @@ final class VoiceLoopProbe {
         guard let out = AudioUtil.convert(inBuf, using: conv, to: targetFormat),
               let src = out.floatChannelData?[0] else { return }
         let samples = Array(UnsafeBufferPointer(start: src, count: Int(out.frameLength)))
+        var maxAbs: Float = 0
+        for v in samples {
+            let a = abs(v)
+            if a > maxAbs { maxAbs = a }
+        }
+        let now = Date()
+        lock.lock()
+        lastTapAt = now
+        if maxAbs < 1e-6 {
+            zeroAudioSeconds += Double(samples.count) / 16000.0
+        } else {
+            zeroAudioSeconds = 0
+        }
+        lock.unlock()
         handle16k(samples)
     }
 
@@ -567,13 +862,15 @@ final class VoiceLoopProbe {
         case .enrolling:
             enrollBuffer.append(contentsOf: samples)
         case .idle:
-            feedKWS(samples)
+            if !isAppActive() && isBackgroundWakeEnabled() {
+                feedKWS(samples)
+            }
         case .listening:
             feedASR(samples, startIndex: start)
             feedVADListening(samples)
         case .speaking:
             feedVADSpeaking(samples)
-        case .stopped, .finalizing, .thinking:
+        case .stopped, .finalizing, .thinking, .suspended:
             break
         }
     }
@@ -700,34 +997,37 @@ final class VoiceLoopProbe {
         var finalText = finalParts.joined()
         if finalText.isEmpty { finalText = latestVolatile }
         finalText = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isRunning() else { return }
+        guard isRunning(), getState() == .finalizing else { return }
         log.log("LOOP: ASR final line = \"\(finalText)\"")
 
         let dur = Double(segment.count) / 16000.0
-        if let owner = getOwnerEmbedding() {
-            if dur >= 0.8 {
-                let emb = computeEmbedding(segment)
-                if emb.isEmpty {
-                    log.log("SPK: embedding empty")
-                } else {
-                    let score = AudioUtil.cosineSimilarity(owner, emb)
-                    log.log(String(format: "SPK: gate dur=%.2fs dim=%d score=%.3f threshold=%.2f -> %@", dur, emb.count, score, spkThreshold, score >= spkThreshold ? "PASS" : "REJECT"))
-                    if score < spkThreshold {
-                        log.log("LOOP: speaker rejected, back to idle")
-                        transition(to: .idle, reason: "speaker rejected")
-                        return
-                    }
-                }
-            } else {
-                log.log(String(format: "SPK: gate skipped, speech too short dur=%.2fs", dur))
-            }
-        } else {
-            log.log("SPK: gate skipped (no owner enrolled)")
+        guard let owner = getOwnerEmbedding() else {
+            log.log(String(format: "SPK: gate REJECT (no owner enrolled) dur=%.2fs", dur))
+            resumeListeningOrStandby(reason: "speaker rejected (no owner)")
+            return
+        }
+        guard dur >= 0.8 else {
+            log.log(String(format: "SPK: gate REJECT speech too short dur=%.2fs", dur))
+            resumeListeningOrStandby(reason: "speaker rejected (short)")
+            return
+        }
+        let emb = computeEmbedding(segment)
+        guard !emb.isEmpty else {
+            log.log("SPK: embedding empty -> REJECT")
+            resumeListeningOrStandby(reason: "speaker rejected (empty embedding)")
+            return
+        }
+        let score = AudioUtil.cosineSimilarity(owner, emb)
+        log.log(String(format: "SPK: gate dur=%.2fs dim=%d score=%.3f threshold=%.2f -> %@", dur, emb.count, score, spkThreshold, score >= spkThreshold ? "PASS" : "REJECT"))
+        guard score >= spkThreshold else {
+            log.log("LOOP: speaker rejected, resume")
+            resumeListeningOrStandby(reason: "speaker rejected")
+            return
         }
 
         guard !finalText.isEmpty else {
-            log.log("LOOP: empty ASR text, back to idle")
-            transition(to: .idle, reason: "empty ASR")
+            log.log("LOOP: empty ASR text, resume")
+            resumeListeningOrStandby(reason: "empty ASR")
             return
         }
         transition(to: .thinking, reason: "send /run_sse")
@@ -782,13 +1082,13 @@ final class VoiceLoopProbe {
         let cfg = getConfig()
         guard !cfg.cookie.isEmpty else {
             log.log("SSE: no cookie, login with Keycloak first")
-            transition(to: .idle, reason: "no cookie")
+            resumeListeningOrStandby(reason: "no cookie")
             return
         }
         var sid = getSessionId()
         if sid.isEmpty {
             guard let created = await createSession(cfg: cfg) else {
-                transition(to: .idle, reason: "create session failed")
+                resumeListeningOrStandby(reason: "create session failed")
                 return
             }
             sid = created
@@ -798,7 +1098,7 @@ final class VoiceLoopProbe {
         let base = cfg.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: base + "/run_sse") else {
             log.log("SSE: invalid base URL")
-            transition(to: .idle, reason: "bad url")
+            resumeListeningOrStandby(reason: "bad url")
             return
         }
         var req = URLRequest(url: url)
@@ -829,7 +1129,7 @@ final class VoiceLoopProbe {
             log.log("SSE: HTTP \(status)")
             guard status == 200 else {
                 if status == 401 { log.log("SSE: 401 未登录或 cookie 过期，请重新 Keycloak 登录") }
-                transition(to: .idle, reason: "SSE HTTP \(status)")
+                resumeListeningOrStandby(reason: "SSE HTTP \(status)")
                 return
             }
             for try await line in bytes.lines {
@@ -888,8 +1188,8 @@ final class VoiceLoopProbe {
         guard isRunning(), getState() == .thinking else { return }
         let answer = (finalText.isEmpty ? revealed : finalText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !answer.isEmpty else {
-            log.log("LOOP: empty reply, back to idle")
-            transition(to: .idle, reason: "empty reply")
+            log.log("LOOP: empty reply, resume")
+            resumeListeningOrStandby(reason: "empty reply")
             return
         }
         log.log("LOOP: reply ready len=\(answer.count), speaking")
@@ -962,7 +1262,7 @@ final class VoiceLoopProbe {
         let chunks = splitSentences(spoken)
         guard !chunks.isEmpty else {
             log.log("TTS: no speakable text after sanitize")
-            transition(to: .idle, reason: "empty TTS")
+            resumeListeningOrStandby(reason: "empty TTS")
             return
         }
         let gen = nextTTSGen()
@@ -1050,7 +1350,7 @@ final class VoiceLoopProbe {
             log.log("TTS: playback finished")
             setActiveTTSGen(0)
             if getState() == .speaking {
-                transition(to: .idle, reason: "TTS finished")
+                resumeListeningOrStandby(reason: "TTS finished")
             }
         }
     }

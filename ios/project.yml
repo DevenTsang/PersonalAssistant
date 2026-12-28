@@ -37,6 +37,8 @@ targets:
         UILaunchScreen: {}
         NSMicrophoneUsageDescription: 用于语音识别、声纹与 AEC 探针测试
         NSSpeechRecognitionUsageDescription: 用于端侧语音转写探针测试
+        UIBackgroundModes:
+          - audio
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         ITSAppUsesNonExemptEncryption: false
