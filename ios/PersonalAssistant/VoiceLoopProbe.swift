@@ -22,7 +22,8 @@ final class VoiceLoopProbe {
     private let player = AVAudioPlayerNode()
     private let synth = AVSpeechSynthesizer()
     private let targetFormat = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
-    private let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+    // 22050 mono float32: mixer handles 22050->hardware(48k) continuously; per-buffer resampling caused clicks/noise.
+    private let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1)!
     private let audioQueue = DispatchQueue(label: "pa.voice.audioQueue")
     private let ttsQueue = DispatchQueue(label: "pa.voice.ttsQueue")
     private let lock = NSLock()
@@ -335,6 +336,7 @@ final class VoiceLoopProbe {
                     self?.applyASRResult(piece: piece, isFinal: isFinal)
                 }
             } catch {
+                if error is CancellationError { return }
                 self?.log.log("ASR: results error \(error.localizedDescription)")
             }
         }
@@ -482,7 +484,6 @@ final class VoiceLoopProbe {
         guard isRunning() else { return }
         setRunning(false)
         transition(to: .stopped, reason: "stop")
-        setChatTask(nil)
         cancelChat()
         stopSpeech()
         if let observer = configObserver {
@@ -820,6 +821,7 @@ final class VoiceLoopProbe {
         var inPartial = false
         var partialCount = 0
         var finalCount = 0
+        var loggedCalls = Set<String>()
         log.log("SSE: POST /run_sse sessionId=\(sid.prefix(8))… text=\(text.prefix(30))")
         do {
             let (bytes, response) = try await URLSession.shared.bytes(for: req)
@@ -846,11 +848,11 @@ final class VoiceLoopProbe {
                     for part in parts {
                         if part["thought"] as? Bool == true { continue }
                         if let fc = part["functionCall"] as? [String: Any], let name = fc["name"] as? String {
-                            log.log("SSE: functionCall \(name)")
+                            if loggedCalls.insert("call:\(name)").inserted { log.log("SSE: functionCall \(name)") }
                             continue
                         }
                         if let fr = part["functionResponse"] as? [String: Any], let name = fr["name"] as? String {
-                            log.log("SSE: functionResponse \(name)")
+                            if loggedCalls.insert("resp:\(name)").inserted { log.log("SSE: functionResponse \(name)") }
                             continue
                         }
                         if let t = part["text"] as? String { stepText += t }
@@ -924,9 +926,42 @@ final class VoiceLoopProbe {
         return chunks
     }
 
+    private func sanitizeForSpeech(_ text: String) -> String {
+        var kept: [String] = []
+        var inFence = false
+        for rawLine in text.components(separatedBy: "\n") {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                inFence.toggle()
+                continue
+            }
+            if inFence { continue }
+            if trimmed.hasPrefix("$$") || trimmed.hasPrefix("\\[") || trimmed.hasPrefix("|") { continue }
+            kept.append(rawLine)
+        }
+        var s = kept.joined(separator: "\n")
+        s = s.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "")
+        s = s.replacingOccurrences(of: "`", with: "").replacingOccurrences(of: "$", with: "")
+        if let rx = try? NSRegularExpression(pattern: "!?\\[([^\\]]*)\\]\\([^)]*\\)") {
+            s = rx.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
+        }
+        let lines = s.components(separatedBy: "\n").map { line -> String in
+            var l = line.trimmingCharacters(in: .whitespaces)
+            while l.hasPrefix("#") { l.removeFirst() }
+            if l.hasPrefix("- ") || l.hasPrefix("* ") { l.removeFirst(2) }
+            return l.trimmingCharacters(in: .whitespaces)
+        }.filter { !$0.isEmpty }
+        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func startSpeech(_ text: String) {
-        let chunks = splitSentences(text)
+        let spoken = sanitizeForSpeech(text)
+        if spoken.count != text.count {
+            log.log("TTS: sanitized for speech \(text.count) -> \(spoken.count) chars")
+        }
+        let chunks = splitSentences(spoken)
         guard !chunks.isEmpty else {
+            log.log("TTS: no speakable text after sanitize")
             transition(to: .idle, reason: "empty TTS")
             return
         }
@@ -959,15 +994,38 @@ final class VoiceLoopProbe {
         }
     }
 
+    private func convertTTSBuffer(_ pcm: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        let n = Int(pcm.frameLength)
+        guard n > 0 else { return nil }
+        let sameRate = abs(pcm.format.sampleRate - playbackFormat.sampleRate) < 0.5
+        if sameRate, pcm.format.channelCount == 1 {
+            if pcm.format.commonFormat == .pcmFormatInt16, let src = pcm.int16ChannelData?[0],
+               let out = AVAudioPCMBuffer(pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(n)),
+               let dst = out.floatChannelData?[0] {
+                out.frameLength = AVAudioFrameCount(n)
+                for i in 0..<n { dst[i] = Float(src[i]) / 32768.0 }
+                return out
+            }
+            if pcm.format.commonFormat == .pcmFormatFloat32, let src = pcm.floatChannelData?[0],
+               let out = AVAudioPCMBuffer(pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(n)),
+               let dst = out.floatChannelData?[0] {
+                out.frameLength = AVAudioFrameCount(n)
+                for i in 0..<n { dst[i] = src[i] }
+                return out
+            }
+        }
+        guard let conv = AVAudioConverter(from: pcm.format, to: playbackFormat) else { return nil }
+        return AudioUtil.convert(pcm, using: conv, to: playbackFormat)
+    }
+
     private func onTTSBuffer(_ pcm: AVAudioPCMBuffer, gen: Int) {
         guard getActiveTTSGen() == gen else { return }
         if pcm.frameLength == 0 {
             startNextChunk(gen: gen)
             return
         }
-        guard let conv = AVAudioConverter(from: pcm.format, to: playbackFormat),
-              let out = AudioUtil.convert(pcm, using: conv, to: playbackFormat) else {
-            log.log("TTS: convert failed fmt=\(pcm.format.sampleRate)Hz fmt=\(pcm.format.commonFormat.rawValue)")
+        guard let out = convertTTSBuffer(pcm) else {
+            log.log("TTS: convert failed fmt=\(pcm.format.sampleRate)Hz fmt=\(pcm.format.commonFormat.rawValue) interleaved=\(pcm.format.isInterleaved)")
             return
         }
         if engine.isRunning {
