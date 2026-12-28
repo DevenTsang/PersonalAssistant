@@ -62,6 +62,7 @@ final class VoiceLoopProbe {
     private var lastBargeLog = Date.distantPast
     private var bargeSpeechMs = 0
     private var enrollBuffer: [Float] = []
+    private var asrFedChunks = 0
     private let bargeInStartGate: TimeInterval = 0.4
     private let bargeInSustainedMs = 250
     private let bargeInDbThreshold: Double = -40.0
@@ -171,6 +172,7 @@ final class VoiceLoopProbe {
             resetVAD()
             spotter?.reset()
             turnStartSample = sampleClock
+            asrFedChunks = 0
             asrLock.lock()
             turnFinalBaseline = asrFinalParts.count
             let baseline = turnFinalBaseline
@@ -593,6 +595,7 @@ final class VoiceLoopProbe {
     }
 
     private func feedASR(_ samples: [Float], startIndex: Int) {
+        _ = startIndex
         guard let cont = asrContinuation, let fmt = asrFormat,
               let buf = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: AVAudioFrameCount(samples.count)),
               let dst = buf.floatChannelData?[0] else { return }
@@ -601,7 +604,11 @@ final class VoiceLoopProbe {
             if let base = ptr.baseAddress { dst.update(from: base, count: samples.count) }
         }
         guard let conv = asrConverter, let out = AudioUtil.convert(buf, using: conv, to: fmt) else { return }
-        cont.yield(AnalyzerInput(buffer: out, bufferStartTime: CMTime(value: Int64(startIndex), timescale: 16000)))
+        if asrFedChunks == 0 {
+            log.log("ASR: feed first chunk in=\(samples.count) out=\(out.frameLength) fmt=\(fmt.sampleRate)Hz/\(fmt.channelCount)ch")
+        }
+        asrFedChunks += 1
+        cont.yield(AnalyzerInput(buffer: out))
     }
 
     private func feedVADListening(_ samples: [Float]) {
@@ -671,9 +678,10 @@ final class VoiceLoopProbe {
         let baseline = turnFinalBaseline
         asrLock.unlock()
 
+        _ = endSampleIndex
         if let analyzer {
             do {
-                try await analyzer.finalize(through: CMTime(value: Int64(endSampleIndex), timescale: 16000))
+                try await analyzer.finalize(through: nil)
             } catch {
                 log.log("LOOP: finalize error \(error.localizedDescription)")
             }
