@@ -30,14 +30,17 @@ WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
 - 当前探针把 cookie header 存 `UserDefaults`（键 `mate_session_cookie`）；**生产版应迁到 Keychain**（见第 5 节），多域名合并用 `WKHTTPCookieStore` / `HTTPCookieStorage` 中 `deventsang.dynv6.net` 域 cookie。
 - 401 时清 cookie 并重新弹登录页；cookie 过期时间以服务端为准。
 
-## 3. 会话 API（经 7902）
+## 3. 会话 API（经 7902；2026-12-28 用 Keycloak session cookie 实测）
 
 | 操作 | 请求 | 响应（实测） |
 |---|---|---|
-| 创建会话 | `POST /apps/Personal_Assistant/users/{user_id}/sessions`，header `Cookie` + `Content-Type: application/json`，body `{}` | 200，`{"id":"<uuid>", ...}`；`user_id` 需 URL 编码（邮箱里的 `@` 可用 `addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)`） |
-| 会话列表 | `GET /apps/Personal_Assistant/users/{user_id}/sessions` | 200，`[]`（空列表）；历史消息接口/结构**待实测**（R4） |
+| 创建会话 | `POST /apps/Personal_Assistant/users/{user_id}/sessions`，`Cookie` + `Content-Type: application/json`，body `{}` | 200：`{"id":"<uuid>","appName":"Personal_Assistant","userId":"user@mate.local","state":{...},"events":[],"lastUpdateTime":1798427719.057}`；`user_id` URL 编码（`addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)`） |
+| 会话列表 | `GET .../users/{user_id}/sessions` | 200：会话对象数组（`id/appName/userId/state/events/lastUpdateTime`）；**摘要列表中 `events` 为空数组**（即使会话有历史），`state` 含 `_mate_project`、`_ag_ui_user_id/_app_name/_thread_id`、`all_token_usage` 等 |
+| 会话详情/历史 | `GET .../users/{user_id}/sessions/{session_id}` | 200：同上结构，**`events` 为完整历史**（含 user 回显、thought、functionCall/functionResponse、text）；7 轮对话约 15 条 event |
+| 删除会话 | `DELETE .../users/{user_id}/sessions/{session_id}` | 200 body `null`；再 GET 返回 404 `{"detail":"Session not found"}` |
 
-- 必须先创建会话拿 `id`；`GET` 列表返回的会话对象字段、消息历史的读取/恢复/删除接口待后续与服务端确认（R4）。
+- `GET sessions` 的 `user_id` 路径需编码；ADK 标准语义（由平台代理透传）：`POST` body 也可带 `state`/`session_id`（未用，按 `{}` 即可）。
+- 历史回放：遍历 `events[]`，按 `author`（`user` / `Personal_Assistant`）、`content.parts` 类型过滤：`thought==true` 不显示、`functionCall/functionResponse` 不显示为正文、`user` 文本作为用户气泡；最终回答取 agent 的非 thought text。`partial` 字段在历史中缺省或 false。
 
 ## 4. `/run_sse`
 
@@ -60,15 +63,23 @@ Cookie: session=...
 
 - `sessionId` 用 **camelCase**、不能为 null/空（否则 422 / 404 `Session not found`）；历史归档里的 `session_id: null` 协议已作废。
 - 解析：`URLSession.shared.bytes(for: req)`，逐行 `for try await line in bytes.lines`，只处理 `line.hasPrefix("data:")`；payload 为空或 `[DONE]` 跳过；`try? JSONSerialization` 解析，单行坏事件跳过不中断。
-- 每个事件字段（ADK 格式）：
-  - `session_id`（snake_case，可回填校验）、`author`、`partial`、`content.parts[].text`、`content.parts[].thought`
-  - **必须过滤 `thought == true` 的 part**：模型思考过程会混在 `content.parts` 中（英文推理），不能进正文/TTS。
+- 每个事件字段（ADK 格式，PC 端抓包实测 2026-12-28）：
+  - 顶层键：`author`、`partial`、`content`、`finishReason`（final 为 `STOP`）、`id`、`invocationId`、`timestamp`、`actions`（含 `stateDelta/artifactDelta/endOfAgent` 等）、`modelVersion`、`nodeInfo`、`usageMetadata`、`longRunningToolIds`、`customMetadata`（工具结果事件）；没有 `turnComplete` 字段，**流关闭即本轮结束**；`session_id` 字段不是每个事件都有。
+  - `content.parts[]` 类型：`text`、`thought:true` 的文本、`functionCall`、`functionResponse`。
+  - **必须过滤 `thought == true` 的 part**：模型思考过程混在 `content.parts`（英文推理），不能进正文/TTS。**final 事件也可能是 `[thought, functionCall]` 且无正文 text**（工具调用步骤），不能当回答内容。
   - `author == "user"` 回显忽略。
-  - `functionCall` / `functionResponse` → 工具状态提示（「正在查询…」），不播文本、不进正文。
-  - `partial == true`：流式增量事件（实测 1 轮 113–207 个）；`partial == false` 且 author 为 agent：本轮最终文本（实测 FINAL 纯中文）。**partial 文本是增量还是累计快照未判定**：UI 临时展示按实测验证后再定（默认策略：仅拼接非 thought part，FINAL 到达时以 FINAL 覆盖；若 FINAL 只是最后一段则改为累积）。→ 真机/联调必验。
-- 事件映射（设计）：partial → 屏幕流式渲染；final → 定稿文本 + 切句（首句 ≤15 字）入 TTS；工具调用/结果 → 状态提示；流结束/超时 → `turn.end`。
-- 超时与取消（设计值）：首字 8 s 提示「稍等」；整轮 90 s；SSE 空闲 30 s 判超时（`URLRequest.timeoutInterval` 只能覆盖请求/资源间隔，需自建 watchdog 计时器，每收到事件重置）。用户打断/新唤醒时取消 `Task` 并关闭 SSE、`AVSpeechSynthesizer.stopSpeaking(at: .immediate)`、停止播放节点；打断后 0.5 s 内不重触发唤醒。
-- 实测耗时：首字 partial 1.6–1.8 s，FINAL 2.5–2.9 s，整体 2.7–3.0 s（iPhone 12 IPv6 真机）。
+  - **partial 语义（已确认）**：`partial == true` 的文本是**增量 delta**（如「杭州」「是」「浙江省」「省会」…），顺序拼接 == 同一模型步的 FINAL 全文；多句中文场景 94 个 partial 拼接与 FINAL 完全一致。UI：`revealed += text`；收到 `partial == false` 的同段文本时以 FINAL 全文覆盖确认。
+  - **工具调用/结果在 parts 里，不在顶层字段**（顶层 `functionCall` 兼容判断保留但不可依赖）：
+    - 流式 partial 事件里 `parts[].functionCall` 带 `id`、`name`、`partialArgs`（如 `[{"jsonPath":"$.query","stringValue":"杭州","willContinue":true}]`）、`willContinue`；
+    - 完整调用见 final/history：`{"functionCall":{"id":"call_...","name":"mcp_common_searxng_search","args":{...}}}`；结果：`{"functionResponse":{"id":"call_...","name":"...","response":{"content":[{"text":"<JSON字符串>"}],"isError":false}}}`；
+    - 工具循环一轮可能有多次 final（thought+functionCall → functionResponse → … → 最后一个带正文的 final；实测带搜索的问题事件数 923、partial 217，首字 26.6 s，远超无工具问答）。工具调用期间只显示状态提示（「正在查询…」），不播报、不进正文。
+  - 多轮/工具场景下最终回答 = **最后一个含非 thought 正文的 final text**；中间步只有 thought/functionCall。
+- 事件映射（定稿）：
+  - `partial == true` 非 thought text → `revealed += text` 屏幕流式；
+  - `partial == false` 非 thought text（author=agent）→ 以该 final 文本覆盖本步 `revealed`、记为 `finalText`（若后续又有新 partial，说明进入下一模型步，`revealed` 重置）；切句入 TTS 用 `finalText`（仅正文 final，跳过 thought/functionCall）；
+  - `functionCall/functionResponse` → 状态提示；流结束/超时/取消 → `turn.end`。
+- 超时与取消（设计值）：首字 8 s 提示「稍等」；整轮 90 s；SSE 空闲 30 s 判超时（`URLRequest.timeoutInterval` 只能覆盖请求/资源间隔，需自建 watchdog 计时器，每收到事件重置；实现见 `voice-pipeline-integration.md` §7）。用户打断/新唤醒时取消 `Task` 并关闭 SSE、`AVSpeechSynthesizer.stopSpeaking(at: .immediate)`、停止播放节点；打断后 0.5 s 内不重触发唤醒。
+- 实测耗时：无工具问答首字 partial 1.6–1.8 s，FINAL 2.5–2.9 s，整体 2.7–3.0 s（iPhone 12 IPv6 真机）；PC 多句问答首字 ~8.7 s/FINAL 9.2 s；带搜索工具（天气）首字 26.6 s/FINAL 26.7 s、923 事件 → 工具调用期间必须给状态提示，超时 90 s 足够但 8 s 首字提示很有必要。
 
 ## 5. Keychain 存取（生产版 cookie 存储，API 已核验）
 

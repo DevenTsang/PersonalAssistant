@@ -32,6 +32,8 @@ configObserver = NotificationCenter.default.addObserver(
 - 采样率：`input.outputFormat(forBus: 0)` 实测 48000 Hz/1ch（.playAndRecord）；某些测量模式下可能报告 16 kHz，代码不要硬编码 48k。转换一律按 `input.outputFormat` 现取现建。
 - input tap 官方约束：每个 bus 只能装一个 tap；`format` 必须与 bus 输出格式一致（否则互相覆盖）；框架可能在非主线程回调 tap；`bufferSize` 只是建议值；tap 回调里要异步传递就先把 `AVAudioPCMBuffer` 内容拷贝出来（回调返回后 buffer 生命周期不受控）；iOS 27 新增 `installAudioTap` 并弃用 `installTap`，部署目标 iOS 26 继续用 `installTap`。
 - 模式/选项：`.voiceChat` 是 mode（不是 category），会自动加 `allowBluetoothHFP` 并把路由限制为语音通话适用设备，且只有配合 `AVAudioEngine.setVoiceProcessingEnabled(true)` 才启用系统 AEC/AGC；`.measurement` 关闭系统动态处理（用于原始测量/声纹注册，不是对话主链路）。`.defaultToSpeaker` 会**始终走扬声器**（即使插了耳机/蓝牙，Apple 文档：路由保持内置麦克风与扬声器）——蓝牙耳机场景需实测并按路由决定是否去掉该选项。
+- VPIO 本质是「输出信号减法」而非自适应房间 AEC（Apple DTS 论坛确认）：稳态抑制 >55 dB，但播放开始/结束的尾音与混响残留（房间尾 100–300 ms + 输出延迟 10–60 ms）会留在输入；barge-in 必须加应用层静音门/持续判定（见 `voice-pipeline-integration.md` §6）。社区坑：iOS 18+ 关闭时先 `setVoiceProcessingEnabled(false)` 再 `engine.stop()`，反序可能 `AURemoteIO` teardown 崩溃（待真机验证）；停播后延迟 ~500 ms 再 `setActive(false)`。
+- 播放节点接线：`player → mainMixerNode` 时格式用固定播放格式（如 48k mono）或 TTS 转换后格式；若遇到 `-10875` 初始化失败，改为 `player → outputNode` 并匹配硬件格式（社区经验，iPhone 12 当前探针走 mainMixer 正常）。
 
 ## 2. AVAudioConverter 统一转换（已验证）
 

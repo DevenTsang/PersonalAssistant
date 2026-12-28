@@ -49,6 +49,7 @@ description: PersonalAssistant（端侧 iOS 语音助手，SwiftUI/iOS 26+，无
 |---|---|
 | 构建 ipa、GitHub Actions、缓存、Xcode/XcodeGen、SPM、Sideloadly 安装、Gitea↔GitHub 同步、IPA 校验 | `references/build-ci-release.md` |
 | AVAudioSession、AVAudioEngine、VPIO/AEC、config change、中断/路由、单 tap 分流、状态机、打断 | `references/audio-engine.md` |
+| M0.3 语音主链路集成：单 VPIO 引擎接线、并发扇出、VAD→ASR 端点与 CMTime、TTS 同引擎播放、barge-in 阈值、NWPath/超时/取消 | `references/voice-pipeline-integration.md` |
 | SpeechAnalyzer / SpeechTranscriber / AssetInventory / 权限、AVSpeechSynthesizer write/选音/播放 | `references/speech-asr-tts.md` |
 | sherpa-onnx SwiftPM、KWS、CAM++ 声纹、Silero VAD、模型下载/SHA/路径、未来 TSE/VoxLock | `references/sherpa-onnx.md` |
 | Keycloak SSO cookie、Keychain、会话接口、`/run_sse` 请求/事件映射/thought 过滤/超时/取消 | `references/platform-sse-auth.md` |
