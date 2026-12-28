@@ -75,6 +75,10 @@ jobs:
           zip -qry PersonalAssistant-unsigned.ipa Payload
           ls -lh PersonalAssistant-unsigned.ipa
 
+      - name: Validate unsigned IPA
+        working-directory: ios
+        run: python3 ../scripts/validate_ipa.py build/PersonalAssistant-unsigned.ipa
+
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:

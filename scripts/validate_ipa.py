@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Validate an unsigned iOS IPA before installing / uploading.
+
+Checks that catch the real failures we hit:
+  - corrupt zip
+  - missing or unreadable Info.plist / CFBundleIdentifier / CFBundleExecutable
+  - root-level reserved folders inside the .app (e.g. Resources/) -> iOS installer
+    reports IXErrorDomain code 13 "Missing bundle ID"
+  - executable missing or not arm64 Mach-O
+  - expected on-device model files missing
+"""
+import argparse
+import plistlib
+import struct
+import sys
+import zipfile
+
+KWS_FILES = [
+    "encoder.int8.onnx",
+    "decoder.onnx",
+    "joiner.int8.onnx",
+    "tokens.txt",
+    "keywords.txt",
+]
+CAMPP_FILES = ["campplus_zh_en_advanced.onnx"]
+RESERVED_ROOT_DIRS = {"Resources", "__MACOSX"}
+ARM64_CPU_TYPE = 0x0100000C
+FAT_MAGIC = 0xCAFEBABE
+FAT_CIGAM = 0xBEBAFECA
+FAT_MAGIC_64 = 0xCAFEBABF
+THIN_MACHO_MAGICS = {
+    b"\xcf\xfa\xed\xfe": "<I",  # MH_MAGIC_64 little endian
+    b"\xfe\xed\xfa\xcf": ">I",
+    b"\xce\xfa\xed\xfe": "<I",  # MH_MAGIC 32 little endian
+    b"\xfe\xed\xfa\xce": ">I",
+}
+
+
+def macho_has_arm64(data: bytes) -> bool:
+    if len(data) < 8:
+        return False
+    magic_be = struct.unpack(">I", data[:4])[0]
+    if magic_be in (FAT_MAGIC, FAT_MAGIC_64):
+        n = struct.unpack(">I", data[4:8])[0]
+        entry_size = 32 if magic_be == FAT_MAGIC_64 else 20
+        for i in range(n):
+            off = 8 + i * entry_size
+            if off + 8 > len(data):
+                return False
+            cputype = struct.unpack(">I", data[off : off + 4])[0]
+            if cputype == ARM64_CPU_TYPE:
+                return True
+        return False
+    if magic_be == FAT_CIGAM:  # little-endian fat header is invalid in practice; reject
+        return False
+    if data[:4] in THIN_MACHO_MAGICS:
+        fmt = THIN_MACHO_MAGICS[data[:4]]
+        cputype = struct.unpack(fmt, data[4:8])[0]
+        return cputype == ARM64_CPU_TYPE
+    return False
+
+
+def validate(ipa_path: str, skip_models: bool, require_kws: bool) -> list[str]:
+    errors: list[str] = []
+    try:
+        z = zipfile.ZipFile(ipa_path)
+    except (zipfile.BadZipFile, OSError) as e:
+        return [f"cannot open ipa: {e}"]
+
+    with z:
+        bad = z.testzip()
+        if bad is not None:
+            return [f"corrupt zip entry: {bad}"]
+        names = z.namelist()
+        if any(n.startswith("__MACOSX/") for n in names):
+            errors.append("ipa contains __MACOSX metadata")
+
+        apps = sorted({n.split("/")[1] for n in names if n.startswith("Payload/") and len(n.split("/")) > 1 and n.split("/")[1].endswith(".app")})
+        if len(apps) != 1:
+            return errors + [f"expected exactly one Payload/*.app, found {apps or 'none'}"]
+        app = apps[0]
+        prefix = f"Payload/{app}/"
+        app_files = [n for n in names if n.startswith(prefix)]
+        if not app_files:
+            return errors + [f"app bundle {app} has no files"]
+
+        # 1. root-level reserved directories
+        root_dirs = set()
+        for n in app_files:
+            rel = n[len(prefix):]
+            if "/" in rel:
+                root_dirs.add(rel.split("/", 1)[0])
+        for d in sorted(root_dirs & RESERVED_ROOT_DIRS):
+            errors.append(
+                f"app bundle root contains reserved directory '{d}/' "
+                f"(iOS installer rejects it with Missing bundle ID; rename it, e.g. Models/)"
+            )
+
+        # 2. Info.plist
+        plist_name = prefix + "Info.plist"
+        if plist_name not in names:
+            errors.append("Info.plist missing at app root")
+            info = {}
+        else:
+            raw = z.read(plist_name)
+            if not raw:
+                errors.append("Info.plist is empty")
+                info = {}
+            else:
+                try:
+                    info = plistlib.loads(raw)
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"Info.plist unreadable: {e}")
+                    info = {}
+        bundle_id = str(info.get("CFBundleIdentifier", "")).strip()
+        if not bundle_id or bundle_id.startswith("$("):
+            errors.append(f"invalid CFBundleIdentifier: {bundle_id!r}")
+        exe = str(info.get("CFBundleExecutable", "")).strip()
+        if not exe or exe.startswith("$("):
+            errors.append(f"invalid CFBundleExecutable: {exe!r}")
+        elif prefix + exe not in names:
+            errors.append(f"executable '{exe}' not found in app bundle")
+        else:
+            if not macho_has_arm64(z.read(prefix + exe)):
+                errors.append(f"executable '{exe}' is not arm64 Mach-O")
+        if not info.get("MinimumOSVersion"):
+            errors.append("Info.plist missing MinimumOSVersion")
+        for key in ("CFBundleShortVersionString", "CFBundleVersion"):
+            if not info.get(key):
+                errors.append(f"Info.plist missing {key}")
+
+        # 3. models
+        if not skip_models:
+            models_prefix = prefix + "Models/"
+            if models_prefix not in names and not any(n.startswith(models_prefix) for n in names):
+                errors.append("Models/ directory missing in app bundle")
+            else:
+                if require_kws:
+                    for f in KWS_FILES:
+                        if models_prefix + "kws/" + f not in names:
+                            errors.append(f"missing Models/kws/{f}")
+                for f in CAMPP_FILES:
+                    if models_prefix + "campplus/" + f not in names:
+                        errors.append(f"missing Models/campplus/{f}")
+
+        if not errors:
+            print(f"OK {ipa_path}")
+            print(f"  app: {app}")
+            print(f"  bundle_id: {bundle_id}")
+            print(f"  executable: {exe} (arm64)")
+            print(f"  version: {info.get('CFBundleShortVersionString')} ({info.get('CFBundleVersion')}), minOS {info.get('MinimumOSVersion')}")
+            print(f"  entries: {len(names)}, size: {sum(i.file_size for i in z.infolist())} bytes uncompressed")
+    return errors
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Validate unsigned iOS IPA layout and metadata")
+    ap.add_argument("ipa")
+    ap.add_argument("--skip-models", action="store_true", help="do not require Models/kws and Models/campplus")
+    ap.add_argument("--no-kws", action="store_true", help="do not require Models/kws files")
+    args = ap.parse_args()
+    errors = validate(args.ipa, args.skip_models, not args.no_kws)
+    if errors:
+        print(f"FAIL {args.ipa}", file=sys.stderr)
+        for e in errors:
+            print(f"  - {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
