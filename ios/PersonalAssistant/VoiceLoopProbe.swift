@@ -217,9 +217,7 @@ final class VoiceLoopProbe {
             speakingStart = Date()
             bargeSpeechMs = 0
             lastBargeLog = Date.distantPast
-        case .suspended:
-            resetVAD()
-        case .stopped, .enrolling, .finalizing, .thinking:
+        case .stopped, .enrolling, .finalizing, .thinking, .suspended:
             resetVAD()
         }
     }
@@ -536,6 +534,7 @@ final class VoiceLoopProbe {
     }
 
     private func setupSessionAndEngine(prefix: String = "started") -> Bool {
+        removeEngineObservers()
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
@@ -549,7 +548,6 @@ final class VoiceLoopProbe {
         let outputs = session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
         log.log("LOOP: route outputs=\(outputs)")
 
-        removeEngineObservers()
         configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
             guard let self else { return }
             self.log.log("LOOP: configuration change (running=\(self.isRunning()), engine.isRunning=\(self.engine.isRunning))")
@@ -803,7 +801,7 @@ final class VoiceLoopProbe {
             self.enrollBuffer = []
             return s
         }
-        guard isRunning() else { return false }
+        guard isRunning(), getState() == .enrolling else { return false }
         let captured = Date()
         log.log(String(format: "SPK: captured %.2fs in %.2fs, computing embedding...", Double(samples.count) / 16000.0, captured.timeIntervalSince(t0)))
         let emb = computeEmbedding(samples)
