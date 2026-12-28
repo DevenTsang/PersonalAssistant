@@ -1208,12 +1208,26 @@ final class VoiceLoopProbe {
     private func splitSentences(_ text: String) -> [String] {
         let strong: Set<Character> = ["。", "！", "？", "；", "\n"]
         let weak: Set<Character> = ["，", "、", ",", ".", ";", "!", "?"]
+        let unitSuffix: Set<Character> = ["万", "亿", "千", "百", "十", "元", "圆", "%", "‰", "个", "人", "年", "月", "日", "天", "倍", "成", "度", "秒", "分", "时", "件", "次", "点", "位", "家", "条", "项", "名", "张", "台", "辆"]
+        let chars = Array(text)
         var chunks: [String] = []
         var cur = ""
-        for ch in text {
+        for i in chars.indices {
+            let ch = chars[i]
             cur.append(ch)
             let limit = chunks.isEmpty ? 15 : 28
-            if strong.contains(ch) || (weak.contains(ch) && cur.count >= 8) || cur.count >= limit {
+            let prev = i > 0 ? chars[i - 1] : nil
+            let next = i + 1 < chars.count ? chars[i + 1] : nil
+            let prevDigit = prev?.isNumber ?? false
+            let nextDigit = next?.isNumber ?? false
+            let prevUnit = prev.map { unitSuffix.contains($0) } ?? false
+            // Keep decimals, thousands separators and digit/unit runs intact for TTS.
+            let isNumericSeparator = (ch == "." || ch == ",") && prevDigit && nextDigit
+            let isUnitContinuation = unitSuffix.contains(ch) && (prevDigit || prevUnit)
+            let isInsideNumber = (ch.isNumber && (prevDigit || nextDigit)) || isNumericSeparator || isUnitContinuation
+            let weakHit = weak.contains(ch) && !isNumericSeparator && cur.count >= 8
+            let hardHit = cur.count >= limit && !isInsideNumber
+            if strong.contains(ch) || weakHit || hardHit {
                 let trimmed = cur.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty { chunks.append(trimmed) }
                 cur = ""
