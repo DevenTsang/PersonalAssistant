@@ -4,13 +4,15 @@ import SwiftUI
 
 @MainActor
 final class SessionAuth: ObservableObject {
-    private static let cookieKey = "mate_session_cookie"
+    private static let service = "com.deven.personalassistant.session"
+    private static let account = "cookie"
 
     @Published var cookieHeader: String = ""
     @Published var summary: String = "未登录"
 
     init() {
-        if let saved = UserDefaults.standard.string(forKey: Self.cookieKey), !saved.isEmpty {
+        if let data = KeychainStore.load(service: Self.service, account: Self.account),
+           let saved = String(data: data, encoding: .utf8), !saved.isEmpty {
             cookieHeader = saved
             summary = Self.describe(saved)
         }
@@ -29,13 +31,13 @@ final class SessionAuth: ObservableObject {
             return
         }
         cookieHeader = header
-        UserDefaults.standard.set(header, forKey: Self.cookieKey)
+        _ = KeychainStore.save(Data(header.utf8), service: Self.service, account: Self.account)
         summary = Self.describe(header)
     }
 
     func clear() {
         cookieHeader = ""
-        UserDefaults.standard.removeObject(forKey: Self.cookieKey)
+        KeychainStore.delete(service: Self.service, account: Self.account)
         summary = "未登录"
     }
 

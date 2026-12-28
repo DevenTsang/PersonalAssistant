@@ -31,14 +31,15 @@ targets:
       path: Support/Info.plist
       properties:
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
-        CFBundleDisplayName: PA 探针
+        CFBundleDisplayName: PersonalAssistant
         CFBundleShortVersionString: "1.0"
         CFBundleVersion: "1"
         UILaunchScreen: {}
-        NSMicrophoneUsageDescription: 用于语音识别、声纹与 AEC 探针测试
-        NSSpeechRecognitionUsageDescription: 用于端侧语音转写探针测试
-        UIBackgroundModes:
-          - audio
+        NSMicrophoneUsageDescription: 用于语音对话、机主声纹识别与语音转写
+        NSSpeechRecognitionUsageDescription: 用于端侧语音转写
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSLocalNetworkUsageDescription: 用于在局域网内从电脑下载诊断日志
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         ITSAppUsesNonExemptEncryption: false

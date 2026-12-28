@@ -4,9 +4,9 @@ import CoreMedia
 import Speech
 import SherpaOnnx
 
-/// M0.3 integrated voice loop probe on ONE VPIO-enabled AVAudioEngine:
-/// KWS wake -> VAD endpoint -> SpeechAnalyzer final -> CAM++ gate -> /run_sse -> TTS on same engine -> barge-in.
-final class VoiceLoopProbe {
+/// Formal foreground voice engine on one VPIO-enabled AVAudioEngine:
+/// VAD endpoint -> SpeechAnalyzer final -> CAM++ owner gate -> /run_sse -> TTS on same engine -> barge-in.
+final class VoiceEngine {
     enum LoopState: String {
         case stopped, idle, listening, finalizing, thinking, speaking, enrolling, suspended
     }
@@ -17,7 +17,7 @@ final class VoiceLoopProbe {
         var userId = ""
     }
 
-    private let log: ProbeLog
+    private let log: AppLog
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let synth = AVSpeechSynthesizer()
@@ -38,8 +38,6 @@ final class VoiceLoopProbe {
     private var ownerEmbedding: [Float]?
     private var activeTTSGen = 0
     private var ttsGenCounter = 0
-    private var appActive = true
-    private var backgroundWakeEnabled = false
     private var audioSuspended = false
     private var lastTapAt = Date()
     private var zeroAudioSeconds: Double = 0
@@ -47,6 +45,7 @@ final class VoiceLoopProbe {
     // UI callbacks (invoked on main)
     var onState: ((String) -> Void)?
     var onText: ((String) -> Void)?
+    var onUserText: ((String) -> Void)?
     var onSessionId: ((String) -> Void)?
 
     // main-thread engine lifecycle
@@ -64,7 +63,6 @@ final class VoiceLoopProbe {
     // audioQueue-confined
     private var converter: AVAudioConverter?
     private var converterSrcRate: Double = 0
-    private var spotter: SherpaOnnxKeywordSpotterWrapper?
     private var vad: SherpaOnnxVoiceActivityDetectorWrapper?
     private var sampleClock = 0
     private var turnStartSample = 0
@@ -98,7 +96,7 @@ final class VoiceLoopProbe {
     private var ttsOutstanding = 0
     private var ttsSynthDoneAll = true
 
-    init(log: ProbeLog) {
+    init(log: AppLog) {
         self.log = log
     }
 
@@ -137,10 +135,6 @@ final class VoiceLoopProbe {
         return ownerEmbedding
     }
 
-    private func setOwnerEmbedding(_ embedding: [Float]) {
-        lock.lock(); ownerEmbedding = embedding; lock.unlock()
-    }
-
     private func getActiveTTSGen() -> Int {
         lock.lock(); defer { lock.unlock() }
         return activeTTSGen
@@ -159,16 +153,6 @@ final class VoiceLoopProbe {
 
     private func setChatTask(_ task: Task<Void, Never>?) {
         lock.lock(); chatTask = task; lock.unlock()
-    }
-
-    private func isAppActive() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return appActive
-    }
-
-    private func isBackgroundWakeEnabled() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return backgroundWakeEnabled
     }
 
     private func isAudioSuspended() -> Bool {
@@ -200,7 +184,6 @@ final class VoiceLoopProbe {
         switch new {
         case .listening:
             resetVAD()
-            spotter?.reset()
             turnStartSample = sampleClock
             asrFedChunks = 0
             asrLock.lock()
@@ -211,7 +194,6 @@ final class VoiceLoopProbe {
             log.log("LOOP: listening turnStartSample=\(turnStartSample) asrBaseline=\(baseline)")
         case .idle:
             resetVAD()
-            spotter?.reset()
         case .speaking:
             resetVAD()
             speakingStart = Date()
@@ -227,37 +209,7 @@ final class VoiceLoopProbe {
         lastVadDetected = false
     }
 
-    // MARK: - foreground/background lifecycle
-
-    func setBackgroundWakeEnabled(_ enabled: Bool) {
-        lock.lock(); backgroundWakeEnabled = enabled; lock.unlock()
-        log.log("LOOP: background wake enabled=\(enabled)")
-    }
-
-    func setAppActive(_ active: Bool) {
-        lock.lock()
-        let changed = appActive != active
-        appActive = active
-        lock.unlock()
-        guard changed else { return }
-        log.log("LOOP: app \(active ? "foreground" : "background") (backgroundWake=\(isBackgroundWakeEnabled()), state=\(getState().rawValue))")
-        guard isRunning() else { return }
-        if active {
-            if getState() == .suspended || isAudioSuspended() {
-                resumeAudio(reason: "foreground")
-            } else if getState() == .idle {
-                resumeListeningOrStandby(reason: "foreground")
-            }
-        } else {
-            if isBackgroundWakeEnabled() {
-                if getState() == .listening {
-                    transition(to: .idle, reason: "background KWS")
-                }
-            } else {
-                suspendAudioForBackground()
-            }
-        }
-    }
+    // MARK: - audio lifecycle / owner embedding
 
     private func stopEngineForSuspension() {
         removeTapIfInstalled()
@@ -265,15 +217,11 @@ final class VoiceLoopProbe {
         engine.stop()
     }
 
-    private func suspendAudioForBackground() {
-        guard isRunning(), !isAudioSuspended() else { return }
-        log.log("LOOP: suspend audio (background wake off)")
-        cancelChat()
-        stopSpeech()
-        setAudioSuspended(true)
-        stopEngineForSuspension()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        transition(to: .suspended, reason: "background wake off")
+    func updateOwnerEmbedding(_ embedding: [Float]?) {
+        lock.lock(); ownerEmbedding = embedding; lock.unlock()
+        if isRunning() && !isAudioSuspended() {
+            resumeListeningOrStandby(reason: embedding == nil ? "owner cleared" : "owner updated")
+        }
     }
 
     private func resumeAudio(reason: String) {
@@ -299,30 +247,20 @@ final class VoiceLoopProbe {
     private func resumeListeningOrStandby(reason: String) {
         guard isRunning() else { return }
         if isAudioSuspended() {
-            if !isAppActive() && isBackgroundWakeEnabled() {
-                DispatchQueue.main.async { [weak self] in self?.resumeAudio(reason: "standby") }
-            } else if getState() != .suspended {
+            if getState() != .suspended {
                 transition(to: .suspended, reason: "\(reason): audio suspended")
             }
             return
         }
-        if isAppActive() {
-            guard getOwnerEmbedding() != nil else {
-                if getState() != .idle {
-                    transition(to: .idle, reason: "\(reason): owner not enrolled")
-                    log.log("LOOP: owner not enrolled, waiting for enrollment (foreground wake-free disabled)")
-                }
-                return
-            }
-            if getState() != .listening {
-                transition(to: .listening, reason: reason)
-            }
-        } else if isBackgroundWakeEnabled() {
+        guard getOwnerEmbedding() != nil else {
             if getState() != .idle {
-                transition(to: .idle, reason: "\(reason): background KWS")
+                transition(to: .idle, reason: "\(reason): owner not enrolled")
+                log.log("LOOP: owner not enrolled, waiting for enrollment")
             }
-        } else if getState() != .suspended {
-            transition(to: .suspended, reason: "\(reason): background wake off")
+            return
+        }
+        if getState() != .listening {
+            transition(to: .listening, reason: reason)
         }
     }
 
@@ -332,26 +270,6 @@ final class VoiceLoopProbe {
         guard let base = Bundle.main.resourceURL?.appendingPathComponent("Models/\(sub)") else { return nil }
         let path = base.appendingPathComponent(name).path
         return FileManager.default.fileExists(atPath: path) ? path : nil
-    }
-
-    private func loadKWS() -> Bool {
-        guard let encoder = modelPath("kws", "encoder.int8.onnx"),
-              let decoder = modelPath("kws", "decoder.onnx"),
-              let joiner = modelPath("kws", "joiner.int8.onnx"),
-              let tokens = modelPath("kws", "tokens.txt"),
-              let keywords = modelPath("kws", "keywords.txt") else {
-            log.log("KWS: model files missing in bundle Models/kws")
-            return false
-        }
-        let transducer = sherpaOnnxOnlineTransducerModelConfig(encoder: encoder, decoder: decoder, joiner: joiner)
-        let modelConfig = sherpaOnnxOnlineModelConfig(tokens: tokens, transducer: transducer, numThreads: 1)
-        let featConfig = sherpaOnnxFeatureConfig(sampleRate: 16000, featureDim: 80)
-        var cfg = sherpaOnnxKeywordSpotterConfig(
-            featConfig: featConfig, modelConfig: modelConfig, keywordsFile: keywords,
-            maxActivePaths: 4, numTrailingBlanks: 1, keywordsScore: 1.0, keywordsThreshold: 0.25)
-        spotter = SherpaOnnxKeywordSpotterWrapper(config: &cfg)
-        log.log("KWS: loaded model")
-        return true
     }
 
     private func loadVAD() -> Bool {
@@ -391,11 +309,12 @@ final class VoiceLoopProbe {
 
     // MARK: - start / stop
 
-    func start(baseURL: String, cookie: String, userId: String, sessionId: String) async -> Bool {
+    func start(baseURL: String, cookie: String, userId: String, sessionId: String, ownerEmbedding: [Float]?) async -> Bool {
         guard !isRunning() else { return true }
         lock.lock()
         config = Config(baseURL: baseURL, cookie: cookie, userId: userId)
         self.sessionId = sessionId
+        self.ownerEmbedding = ownerEmbedding
         lock.unlock()
 
         let granted = await AudioUtil.requestMicPermission()
@@ -403,7 +322,7 @@ final class VoiceLoopProbe {
             log.log("LOOP: microphone permission denied")
             return false
         }
-        guard loadKWS(), loadVAD(), loadCAMPP() else { return false }
+        guard loadVAD(), loadCAMPP() else { return false }
 
         guard SpeechTranscriber.isAvailable else {
             log.log("LOOP: SpeechTranscriber unavailable")
@@ -501,7 +420,7 @@ final class VoiceLoopProbe {
         startWatchdog()
         if getOwnerEmbedding() == nil {
             transition(to: .idle, reason: "started: owner not enrolled")
-            log.log("LOOP: started; owner not enrolled -> idle (tap 闭环内注册机主 to enroll, then foreground listening starts)")
+            log.log("LOOP: started; owner not enrolled -> idle")
         } else {
             resumeListeningOrStandby(reason: "started")
             log.log("LOOP: started (foreground wake-free listening; say a command directly)")
@@ -676,13 +595,13 @@ final class VoiceLoopProbe {
             let rawOpt = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let opts = AVAudioSession.InterruptionOptions(rawValue: rawOpt)
             let wasSuspended = info[AVAudioSessionInterruptionWasSuspendedKey] as? Bool ?? false
-            log.log("LOOP: interruption ended shouldResume=\(opts.contains(.shouldResume)) wasSuspended=\(wasSuspended) appActive=\(isAppActive()) bgWake=\(isBackgroundWakeEnabled())")
+            log.log("LOOP: interruption ended shouldResume=\(opts.contains(.shouldResume)) wasSuspended=\(wasSuspended)")
             guard isRunning() else { return }
             if wasSuspended {
                 log.log("LOOP: app was suspended by interruption; wait foreground to resume")
                 return
             }
-            if opts.contains(.shouldResume) && (isAppActive() || isBackgroundWakeEnabled()) {
+            if opts.contains(.shouldResume) {
                 DispatchQueue.main.async { [weak self] in self?.resumeAudio(reason: "interruption ended") }
             } else {
                 log.log("LOOP: interruption resume not recommended; waiting foreground")
@@ -714,9 +633,7 @@ final class VoiceLoopProbe {
         transition(to: .suspended, reason: "media services reset")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self, self.isRunning() else { return }
-            if self.isAppActive() || self.isBackgroundWakeEnabled() {
-                self.resumeAudio(reason: "media services reset")
-            }
+            self.resumeAudio(reason: "media services reset")
         }
     }
 
@@ -783,38 +700,36 @@ final class VoiceLoopProbe {
         log.log("LOOP: stopped")
     }
 
-    // MARK: - enrollment (owner voiceprint, memory only)
+    // MARK: - enrollment (owner voiceprint sample)
 
-    func enrollOwner() async -> Bool {
+    func recordEnrollmentSample(duration: TimeInterval = 3.0) async -> [Float]? {
         let st = getState()
         guard isRunning(), st == .idle || st == .listening else {
             log.log("LOOP: enroll requires running and idle/listening state (state=\(st.rawValue))")
-            return false
+            return nil
         }
-        transition(to: .enrolling, reason: "enroll owner")
+        transition(to: .enrolling, reason: "enroll owner sample")
         audioQueue.sync { self.enrollBuffer = [] }
-        log.log("SPK: enroll recording 3.0s ...")
+        log.log(String(format: "SPK: enroll recording %.1fs ...", duration))
         let t0 = Date()
-        try? await Task.sleep(for: .seconds(3.0))
+        try? await Task.sleep(for: .seconds(duration))
         let samples: [Float] = audioQueue.sync {
             let s = self.enrollBuffer
             self.enrollBuffer = []
             return s
         }
-        guard isRunning(), getState() == .enrolling else { return false }
+        guard isRunning(), getState() == .enrolling else { return nil }
         let captured = Date()
         log.log(String(format: "SPK: captured %.2fs in %.2fs, computing embedding...", Double(samples.count) / 16000.0, captured.timeIntervalSince(t0)))
         let emb = computeEmbedding(samples)
-        if emb.isEmpty {
+        transition(to: .idle, reason: "enroll sample done")
+        guard !emb.isEmpty else {
             log.log("SPK: embedding empty")
-            resumeListeningOrStandby(reason: "enroll failed")
-            return false
+            return nil
         }
         let norm = sqrt(emb.reduce(0) { $0 + $1 * $1 })
-        setOwnerEmbedding(emb)
-        log.log(String(format: "SPK: owner enrolled dim=%d norm=%.3f (memory only); gate threshold=%.2f", emb.count, norm, spkThreshold))
-        resumeListeningOrStandby(reason: "enrolled")
-        return true
+        log.log(String(format: "SPK: sample embedding dim=%d norm=%.3f", emb.count, norm))
+        return emb
     }
 
     // MARK: - audioQueue data plane
@@ -860,9 +775,7 @@ final class VoiceLoopProbe {
         case .enrolling:
             enrollBuffer.append(contentsOf: samples)
         case .idle:
-            if !isAppActive() && isBackgroundWakeEnabled() {
-                feedKWS(samples)
-            }
+            break
         case .listening:
             feedASR(samples, startIndex: start)
             feedVADListening(samples)
@@ -870,23 +783,6 @@ final class VoiceLoopProbe {
             feedVADSpeaking(samples)
         case .stopped, .finalizing, .thinking, .suspended:
             break
-        }
-    }
-
-    private func feedKWS(_ samples: [Float]) {
-        guard let spotter else { return }
-        spotter.acceptWaveform(samples: samples)
-        while spotter.isReady() {
-            spotter.decode()
-            let keyword = spotter.getResult().keyword
-            if !keyword.isEmpty {
-                spotter.reset()
-                if getState() == .idle {
-                    log.log("LOOP: KWS DETECTED \"\(keyword)\"")
-                    transition(to: .listening, reason: "KWS \(keyword)")
-                }
-                return
-            }
         }
     }
 
@@ -1028,6 +924,7 @@ final class VoiceLoopProbe {
             resumeListeningOrStandby(reason: "empty ASR")
             return
         }
+        DispatchQueue.main.async { [weak self] in self?.onUserText?(finalText) }
         transition(to: .thinking, reason: "send /run_sse")
         let task = Task<Void, Never> { [weak self] in
             guard let self else { return }
