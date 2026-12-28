@@ -19,7 +19,7 @@
 | SpeechTranscriber | `SpeechProbe.swift` | isAvailable=true；资产安装完成；volatile → FINAL 中文正确；target=16000Hz/1ch | PASS（M0.1） |
 | TTS | `TTSProbe.swift` | zh 语音含 premium/enhanced（用户需先下载语音资产）；自动选中 `com.apple.voice.premium.zh-CN.Lili`；write 首包热 ≤0.1 s；22050Hz/1ch float32；完成回调收到 0 帧 buffer | PASS（M0.1） |
 | VPIO AEC | `AudioProbe.swift` | `setVoiceProcessingEnabled` ok；config change 后重启 `engine.isRunning=true`；tap 48 kHz/1ch；播放 440Hz 时输入电平比底噪低 >55 dB；3 s 自动停，`toneActive` 归 N | PASS（M0.1） |
-| KWS | `KWSProbe.swift` | 启动后日志 `started ... keyword=你好小助手`，持续 tap；说「你好小助手」出现 `KWS: DETECTED "你好小助手" at Xs`；stop 时 `fed` 随实际时长增长、`taps>1`；若出现 config change 应有 `restart#N` 且 `engine.isRunning=true` | 调试中（M0.2 修复待真机复测） |
+| KWS | `KWSProbe.swift` | 启动后日志 `started mic=48000.0Hz/1ch -> 16000Hz/1ch, keyword=你好小助手`、`tap first buffer frames=4800 fmt=48000.0Hz/1ch`；说「你好小助手」出现 `KWS: DETECTED "你好小助手" at Xs (count=1)`；stop 时 `fed` ≈ 实际时长、`taps>1`、`engineWasRunning=true`；若出现 config change 应有 `restart#N` 且 `engine.isRunning=true` | PASS（M0.2，2026-12-28：3.7s 命中，fed=6.5s taps=65） |
 | CAM++ | `SpeakerProbe.swift` | `dim=192`；enroll captured ≈3 s、compute <150 ms、norm >0；verify 同人 cosine 明显高于异人（同人实测 0.768） | PASS（M0.2，阈值待实测） |
 | Silero VAD | 待新增 | 说话时 `isSpeechDetected=true`，静音 0.8 s 后吐出完整语音段；段时长≈语音时长；端点延迟 ≈0.8–1.0 s | 待做（M0.3） |
 
@@ -28,7 +28,7 @@
 ## 3. 里程碑路线（供规划与 Issue 拆分）
 
 - **M0.1** 构建链路 + SSE/ASR/TTS/AEC：PASS。
-- **M0.2** sherpa-onnx 接入：KWS（修 config change 后待复测）+ CAM++（PASS）。
+- **M0.2** sherpa-onnx 接入：KWS（PASS，2026-12-28 真机 3.7s 命中）+ CAM++（PASS，同人 cosine 0.768）。
 - **M0.3** 单 VPIO 引擎集成探针：Silero VAD 端点 + SpeechTranscriber + CAM++ 门控 + TTS 同引擎播放/打断（一轮对话最小闭环）。
 - **M1** 产品壳：交互状态机、会话管理/历史、Keychain、SSE 超时/取消/401、SwiftStreamingMarkdown + MermaidKit 富文本、语音壳 UI。
 - **M2** 稳定与降级：弱网/蓝牙路由/来电中断、服务端 R5 语音降级、可选云 TTS、A2UI/服务端渲染（按服务端就绪）。

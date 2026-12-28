@@ -1,6 +1,6 @@
 ---
 name: personal-assistant-dev
-description: PersonalAssistant（端侧 iOS 语音助手，SwiftUI/iOS 26+，无 Mac 走 GitHub Actions + Sideloadly）项目级开发规范与组件用法。只要在本项目里改代码、加功能、做真机探针（KWS/声纹/VAD/SpeechAnalyzer/TTS/VPIO AEC/Keycloak SSE/富文本）、构建/验证/安装未签名 ipa、同步 Gitea/GitHub、排查构建或安装失败，就必须先使用本 skill，按其中流程与预检清单执行，避免重复踩坑和慢速 CI 试错。
+description: PersonalAssistant（端侧 iOS 语音助手，SwiftUI/iOS 26+，无 Mac 走 GitHub Actions + Sideloadly）项目级开发规范与组件用法。使用本项目的任何功能/组件（KWS、声纹 CAM++、VAD、SpeechAnalyzer/SpeechTranscriber、AVSpeechSynthesizer TTS、VPIO AEC/AVAudioEngine、Keycloak SSE/会话 API、SwiftStreamingMarkdown/MermaidKit 富文本、XcodeGen/SPM/GitHub Actions/Sideloadly、Gitea MCP 同步）时，必须先加载本 skill 并严格参照其中的流程、预检清单与 references 中已核验的 API/版本/路径/命令，禁止 LLM 凭记忆瞎猜或自行编写未经核实的用法；改代码、做真机探针、构建/校验/安装未签名 ipa、排查构建或安装失败、同步 Gitea/GitHub 一律以本 skill 为准。
 ---
 
 # PersonalAssistant 开发总规范
@@ -9,6 +9,7 @@ description: PersonalAssistant（端侧 iOS 语音助手，SwiftUI/iOS 26+，无
 
 ## 1. 硬性规则
 
+- **禁止 LLM 瞎猜**：任何功能/组件用法（API 签名、参数、路径、版本、模型文件、命令、工作流配置）必须先查本 skill 的对应 reference；reference 未覆盖时查官方文档或本地 pinned 源码，核实后把结论补录进 reference 再使用。不得凭记忆或直觉编造用法。
 - 所有 Gitea 操作（读写文件、Wiki、Issue/PR、提交）只用 Gitea MCP 工具，禁止 `git` 命令；GitHub 是公开镜像，改动需同步。
 - 决策/设计/调研文档只放 Gitea Wiki；问题跟踪只走 Gitea Issue/PR；不往本地写方案文档。
 - 严禁把密码、PAT、cookie、Apple ID 写入仓库或 skill；凭据只在用户全局 `CLAUDE.md` 或运行时环境。

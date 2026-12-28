@@ -75,3 +75,4 @@ P2：R6 可选语音网关（凭据隔离、切句、cancel、turns.jsonl）。
 - 改动前先输出：需求理解 / 实施方案 / 修改文件 / 风险分析。
 - 未验证项（真机实测）：SpeechTranscriber 中英混说与噪声 CER、TTS 播放中 AEC 残余回声、蓝牙 HFP tap、CAM++ 短语音 EER、VoxLock 中文、SwiftStreamingMarkdown 表格性能、MermaidKit 语法覆盖、IPv6 可达性。
 - M0.1 真机探针（iPhone12 / iOS 27.2.1）：SSE（Keycloak cookie + sessionId，首字 1.8s / 完成 2.5s，正文纯中文）、ASR（SpeechTranscriber zh-CN 端侧流式）、TTS（premium Lili，write 可用）、VPIO AEC（回声抑制 >55 dB）四项链路全部通过。
+- M0.2 真机探针（2026-12-28）：KWS（「你好小助手」3.7s 命中，fed=6.5s/taps=65）、CAM++（dim=192，enroll 93.6ms / verify 76.2ms，同人 cosine 0.768）通过；模型目录 `Models/`（禁止根 `Resources/`）。

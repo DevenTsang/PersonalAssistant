@@ -45,7 +45,7 @@ while spotter.isReady() {
 ```
 
 - 触发检测建议关键词用 ≥1.2 s 多词短语（「你好小助手」）；仅前台监听（后台 audio 会话 + 橙点风险，D3）。
-- 实测状态（2026-12-28）：加载模型正常，首版 40 s 只喂入 0.1 s → 根因是 engine 启动后 config change 停止；已加通知监听重建/重启（commit `5f0b5802`），待真机复测 `KWS: DETECTED "你好小助手"`。
+- 实测状态（2026-12-28，iPhone 12 / iOS 27.2.1）：**PASS**。首版 40 s 只喂入 0.1 s → 根因是 engine 启动后 config change 停止；加通知监听重建/重启后复测：`route outputs=Speaker:扬声器`、`started mic=48000.0Hz/1ch -> 16000Hz/1ch`、`tap first buffer frames=4800 fmt=48000.0Hz/1ch`、`DETECTED "你好小助手" at 3.7s (count=1)`、`stopped (fed=6.5s, detections=1, taps=65, engineWasRunning=true)`。注意路由稳定时 config change 不一定触发，但监听必须保留。
 - 诊断日志应包含：route outputs、tap first buffer frames/format、config change、restart#N、stop 时 fed/taps/engineWasRunning。
 
 ## 4. CAM++ 声纹（一级门控）
