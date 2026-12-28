@@ -28,7 +28,15 @@ jobs:
           xcodebuild -version | grep -q "Xcode 26" || { echo "Xcode 26 not available on ${{ matrix.runner }}"; exit 1; }
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
 
       - name: Cache on-device models
         uses: actions/cache@v4
