@@ -13,6 +13,12 @@ packages:
   MermaidKit:
     url: https://github.com/2389-research/MermaidKit
     exactVersion: 2.13.0
+  HighlightSwift:
+    url: https://github.com/appstefan/highlightswift
+    revision: 99c431b38a1444a5fd6a4978307fbbefe3a7af53
+  iosMath:
+    url: https://github.com/junyan72/iosMath
+    revision: ba9ab7729b151329c54fd895a7c1859981d9484c
 settings:
   base:
     SWIFT_VERSION: "5.0"
