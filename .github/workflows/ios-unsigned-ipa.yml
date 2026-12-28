@@ -7,17 +7,25 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        runner: [macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
       - name: Select Xcode 26
         run: |
-          XCODE_APP="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
-          echo "Selected $XCODE_APP"
-          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -n "$XCODE_APP" ]; then
+            echo "Selected $XCODE_APP"
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          fi
           xcodebuild -version
+          xcodebuild -version | grep -q "Xcode 26" || { echo "Xcode 26 not available on ${{ matrix.runner }}"; exit 1; }
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -26,7 +34,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ios/PersonalAssistant/Models
-          key: models-${{ hashFiles('scripts/fetch_models.sh') }}
+          key: models-${{ hashFiles('scripts/fetch_models.sh') }}-${{ matrix.runner }}
+          restore-keys: models-${{ hashFiles('scripts/fetch_models.sh') }}
 
       - name: Cache Swift packages
         uses: actions/cache@v4
@@ -35,7 +44,8 @@ jobs:
             ios/SourcePackages
             ios/build/DerivedData
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-${{ hashFiles('ios/project.yml') }}
+          key: spm-${{ hashFiles('ios/project.yml') }}-${{ matrix.runner }}
+          restore-keys: spm-${{ hashFiles('ios/project.yml') }}
 
       - name: Fetch on-device models
         run: bash scripts/fetch_models.sh
@@ -82,6 +92,6 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PersonalAssistant-unsigned-ipa
+          name: PersonalAssistant-unsigned-ipa-${{ matrix.runner }}
           path: ios/build/PersonalAssistant-unsigned.ipa
           if-no-files-found: error
