@@ -303,6 +303,7 @@ struct InfographicWebView: UIViewRepresentable {
     let svg: String
     var interactive: Bool = false
     var centered: Bool = false
+    var aspectRatio: CGFloat = 0.75
 
     final class Coordinator {
         var loadedHTML: String?
@@ -334,30 +335,35 @@ struct InfographicWebView: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         webView.isUserInteractionEnabled = interactive
         webView.scrollView.isScrollEnabled = interactive
-        let html = Self.html(svg: svg, interactive: interactive, centered: centered)
+        let html = Self.html(svg: svg, interactive: interactive, centered: centered, aspectRatio: aspectRatio)
         if context.coordinator.loadedHTML != html {
             context.coordinator.loadedHTML = html
             webView.loadHTMLString(html, baseURL: nil)
         }
     }
 
-    static func html(svg: String, interactive: Bool, centered: Bool = false) -> String {
+    static func html(svg: String, interactive: Bool, centered: Bool = false, aspectRatio: CGFloat = 0.75) -> String {
         let viewport = interactive
             ? "width=device-width, initial-scale=1, maximum-scale=4, user-scalable=yes"
             : "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"
         let css: String
+        let bodyHTML: String
         if interactive && centered {
-            css = "html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;}body{display:flex;align-items:center;justify-content:center;padding:24px 16px 112px;box-sizing:border-box;}svg{display:block;width:100%;height:100%;filter:drop-shadow(0 12px 32px rgba(0,0,0,.45));}"
+            let ratioText = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double(aspectRatio))
+            css = "html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;}.stage{width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:24px 16px 112px;box-sizing:border-box;}.frame{width:min(100%, calc((100vh - 136px) * \(ratioText)));aspect-ratio: \(ratioText);max-width:100%;max-height:100%;}.frame>svg{display:block;width:100%;height:100%;}"
+            bodyHTML = "<div class=\"stage\"><div class=\"frame\">\(svg)</div></div>"
         } else if interactive {
             css = "html,body{margin:0;padding:0;background:transparent;overflow:auto;}svg{display:block;width:100%;height:auto;max-width:100%;}"
+            bodyHTML = svg
         } else {
             css = "html,body{margin:0;padding:0;background:transparent;overflow:hidden;}svg{display:block;width:100%;height:auto;max-width:100%;}"
+            bodyHTML = svg
         }
         return """
         <!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="\(viewport)">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;">
-        <style>\(css)</style></head><body>\(svg)</body></html>
+        <style>\(css)</style></head><body>\(bodyHTML)</body></html>
         """
     }
 }
@@ -367,9 +373,9 @@ struct InfographicFullScreenView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let ratio = InfographicSVGSize.aspectRatio(for: svg)
         ZStack {
-            Color.black.opacity(0.55).ignoresSafeArea()
-            InfographicWebView(svg: svg, interactive: true, centered: true)
+            InfographicWebView(svg: svg, interactive: true, centered: true, aspectRatio: ratio)
                 .ignoresSafeArea()
             VStack {
                 Spacer()
