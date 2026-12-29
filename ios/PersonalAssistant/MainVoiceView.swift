@@ -265,7 +265,6 @@ private struct TurnRow: View {
         } else {
             RichMessageView(text: turn.text, onReplay: onReplay)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
         }
     }
 }

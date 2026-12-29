@@ -65,6 +65,17 @@ jobs:
           xcodegen generate
           ls -la
 
+      - name: Resolve packages and patch bold color
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -resolvePackageDependencies \
+            -project PersonalAssistant.xcodeproj \
+            -scheme PersonalAssistant \
+            -destination 'generic/platform=iOS' \
+            -clonedSourcePackagesDirPath SourcePackages
+          python3 ../scripts/patch_swiftstreamingmarkdown.py SourcePackages/checkouts/SwiftStreamingMarkdown
+
       - name: Build unsigned app
         working-directory: ios
         run: |

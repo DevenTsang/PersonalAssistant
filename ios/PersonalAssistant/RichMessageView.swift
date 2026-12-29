@@ -220,9 +220,12 @@ struct RichMessageView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         if let onReplay {
             markdown
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    onReplay()
+                .overlay {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            onReplay()
+                        }
                 }
         } else {
             markdown
