@@ -19,33 +19,9 @@ struct StartVoiceAssistantIntent: AppIntent {
     }
 }
 
-struct StartVoiceHelloIntent: AppIntent {
-    static var title: LocalizedStringResource = "语音唤醒·你好"
-    static var description = IntentDescription("通过 Vocal Shortcuts 用「你好」唤醒 Mate")
-    static let openAppWhenRun: Bool = true
-
-    @MainActor
-    func perform() async throws -> some IntentResult {
-        VocalShortcutLaunch.trigger()
-        return .result()
-    }
-}
-
-struct StartVoiceMayIntent: AppIntent {
-    static var title: LocalizedStringResource = "语音唤醒·小May"
-    static var description = IntentDescription("通过 Vocal Shortcuts 用「小May」唤醒 Mate")
-    static let openAppWhenRun: Bool = true
-
-    @MainActor
-    func perform() async throws -> some IntentResult {
-        VocalShortcutLaunch.trigger()
-        return .result()
-    }
-}
-
-struct StartVoiceMayMayIntent: AppIntent {
-    static var title: LocalizedStringResource = "语音唤醒·小May小May"
-    static var description = IntentDescription("通过 Vocal Shortcuts 用「小May小May」唤醒 Mate")
+struct StartVoiceWakeIntent: AppIntent {
+    static var title: LocalizedStringResource = "语音唤醒·你好小May"
+    static var description = IntentDescription("通过 Vocal Shortcuts 用「你好小May」唤醒 Mate")
     static let openAppWhenRun: Bool = true
 
     @MainActor
@@ -67,21 +43,9 @@ struct PersonalAssistantShortcuts: AppShortcutsProvider {
             systemImageName: "mic.fill"
         )
         AppShortcut(
-            intent: StartVoiceHelloIntent(),
-            phrases: ["你好 \(.applicationName)"],
-            shortTitle: "语音唤醒·你好",
-            systemImageName: "waveform"
-        )
-        AppShortcut(
-            intent: StartVoiceMayIntent(),
-            phrases: ["小May \(.applicationName)"],
-            shortTitle: "语音唤醒·小May",
-            systemImageName: "waveform"
-        )
-        AppShortcut(
-            intent: StartVoiceMayMayIntent(),
-            phrases: ["小May小May \(.applicationName)"],
-            shortTitle: "语音唤醒·小May小May",
+            intent: StartVoiceWakeIntent(),
+            phrases: ["你好小May \(.applicationName)"],
+            shortTitle: "语音唤醒·你好小May",
             systemImageName: "waveform"
         )
     }

@@ -51,7 +51,7 @@ enum MateTheme {
         case "finalizing": return "正在整理你的话…"
         case "thinking": return "正在获取回答…"
         case "speaking": return "直接开口即可打断"
-        case "enrolling": return "请连续说话 3 秒"
+        case "enrolling": return "请朗读屏幕上的段落"
         case "suspended": return "等待音频恢复"
         case "idle": return "马上继续聆听…"
         case "stopped": return "轻点按钮开始对话"

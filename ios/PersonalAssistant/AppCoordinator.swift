@@ -20,15 +20,23 @@ struct ChatTurn: Identifiable, Equatable {
 }
 
 @MainActor
+final class VoiceLiveModel: ObservableObject {
+    @Published var level: Float = 0
+    @Published var liveTranscript = ""
+}
+
+@MainActor
 final class AppCoordinator: ObservableObject {
     static let shared = AppCoordinator()
     static let baseURL = "https://deventsang.dynv6.net:7902"
     static let userId = "user@mate.local"
+    static let enrollmentPassage = "今天天气不错，我准备去公园散步，看看绿树和花草，听听小鸟唱歌。走累了就在湖边坐一会儿，喝杯热茶，再慢慢走回家，整理今天的笔记。"
 
     let log: AppLog
     let auth: SessionAuth
     let engine: VoiceEngine
     let logServer: LogHTTPServer
+    let live = VoiceLiveModel()
 
     @Published var isLoggedIn = false
     @Published var hasVoiceprint = false
@@ -37,10 +45,7 @@ final class AppCoordinator: ObservableObject {
     @Published var isRestoringHistory = false
     @Published var voiceRunning = false
     @Published var voiceState = "stopped"
-    @Published var voiceLevel: Float = 0
-    @Published var liveTranscript = ""
     @Published var turns: [ChatTurn] = []
-    @Published var enrollProgress = 0
     @Published var enrollMessage = ""
     @Published var isEnrolling = false
     @Published var showLogin = false
@@ -80,25 +85,25 @@ final class AppCoordinator: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.voiceState = state
-                if state != "listening" { self.liveTranscript = "" }
-                if state == "listening" { self.liveTranscript = "" }
+                if state != "listening" { self.live.liveTranscript = "" }
+                if state == "listening" { self.live.liveTranscript = "" }
                 if state == "stopped" {
                     self.voiceRunning = false
-                    self.voiceLevel = 0
+                    self.live.level = 0
                 }
             }
         }
         engine.onUserText = { [weak self] text in
             Task { @MainActor in
-                self?.liveTranscript = ""
+                self?.live.liveTranscript = ""
                 self?.addUserTurn(text)
             }
         }
         engine.onPartial = { [weak self] text in
-            Task { @MainActor in self?.liveTranscript = text }
+            Task { @MainActor in self?.live.liveTranscript = text }
         }
         engine.onLevel = { [weak self] level in
-            Task { @MainActor in self?.voiceLevel = level }
+            Task { @MainActor in self?.live.level = level }
         }
         engine.onText = { [weak self] text in
             Task { @MainActor in self?.updateAssistantTurn(text) }
@@ -286,8 +291,8 @@ final class AppCoordinator: ObservableObject {
         await engine.stop()
         voiceRunning = false
         voiceState = "stopped"
-        voiceLevel = 0
-        liveTranscript = ""
+        live.level = 0
+        live.liveTranscript = ""
         log.log("APP: voice stopped (\(reason))")
     }
 
@@ -300,7 +305,6 @@ final class AppCoordinator: ObservableObject {
     func enrollOwner() async {
         guard !isEnrolling else { return }
         isEnrolling = true
-        enrollProgress = 0
         enrollMessage = "准备录音…"
         defer { isEnrolling = false }
         if !voiceRunning {
@@ -312,42 +316,21 @@ final class AppCoordinator: ObservableObject {
                 return
             }
         }
-        var embeddings: [[Float]] = []
-        for i in 1...3 {
-            enrollProgress = i - 1
-            enrollMessage = "第 \(i)/3 段：请连续说话 3 秒…"
-            guard let emb = await engine.recordEnrollmentSample(duration: 3.0), emb.count == VoiceprintStore.dimension else {
-                enrollMessage = "第 \(i) 段录音失败，请重试"
-                enrollProgress = 0
-                await stopVoice(reason: "enroll failed")
-                return
-            }
-            embeddings.append(emb)
-            enrollProgress = i
+        enrollMessage = "正在录音，请朗读上面这段话…"
+        guard let emb = await engine.recordEnrollmentSample(), emb.count == VoiceprintStore.dimension else {
+            enrollMessage = "朗读时间太短，请重试"
+            log.log("APP: owner enrollment failed")
+            return
         }
-        enrollMessage = "保存声纹…"
-        guard let average = averageEmbeddings(embeddings), VoiceprintStore.save(average) else {
+        guard VoiceprintStore.save(emb) else {
             enrollMessage = "声纹保存失败"
-            await stopVoice(reason: "enroll save failed")
             return
         }
         hasVoiceprint = true
-        engine.updateOwnerEmbedding(average)
-        enrollMessage = "声纹已保存到本机 Keychain"
-        notice = "机主声纹注册完成"
-        log.log("APP: owner voiceprint saved (3 segments averaged, dim=\(average.count))")
-    }
-
-    private func averageEmbeddings(_ embeddings: [[Float]]) -> [Float]? {
-        guard embeddings.count == 3, let first = embeddings.first, first.count == VoiceprintStore.dimension else { return nil }
-        var sum = [Float](repeating: 0, count: VoiceprintStore.dimension)
-        for emb in embeddings where emb.count == VoiceprintStore.dimension {
-            for i in 0..<VoiceprintStore.dimension {
-                sum[i] += emb[i]
-            }
-        }
-        let n = Float(embeddings.count)
-        return sum.map { $0 / n }
+        engine.updateOwnerEmbedding(emb)
+        enrollMessage = ""
+        notice = ""
+        log.log("APP: owner voiceprint saved (single passage, dim=\(emb.count))")
     }
 
     func clearVoiceprint() async {

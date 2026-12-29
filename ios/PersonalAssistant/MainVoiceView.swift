@@ -39,7 +39,7 @@ struct MainVoiceView: View {
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .bottom) {
-            FloatingVoiceButton()
+            FloatingVoiceButton(live: app.live)
                 .padding(.bottom, 12)
         }
         .preferredColorScheme(.dark)
@@ -78,18 +78,7 @@ struct MainVoiceView: View {
             Text("有什么可以帮你？")
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.94))
-            if app.liveTranscript.isEmpty {
-                Text(MateTheme.statusHint(for: app.voiceState))
-                    .font(.callout)
-                    .foregroundStyle(.white.opacity(0.58))
-                    .multilineTextAlignment(.center)
-            } else {
-                Text(app.liveTranscript)
-                    .font(.title3.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.94))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(3)
-            }
+            LiveTranscriptText(live: app.live, hint: MateTheme.statusHint(for: app.voiceState))
             if app.isRestoringHistory {
                 HStack(spacing: 8) {
                     ProgressView()
@@ -145,17 +134,7 @@ struct MainVoiceView: View {
                     ForEach(app.turns) { turn in
                         TurnRow(turn: turn)
                     }
-                    if !app.liveTranscript.isEmpty {
-                        HStack {
-                            Text(app.liveTranscript)
-                                .font(.callout)
-                                .foregroundStyle(.white.opacity(0.62))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(Capsule().fill(Color.white.opacity(0.06)))
-                            Spacer(minLength: 40)
-                        }
-                    }
+                    LiveTranscriptRow(live: app.live)
                     Color.clear.frame(height: 116).id("bottom")
                 }
                 .padding(.horizontal, 16)
@@ -221,6 +200,44 @@ struct MainVoiceView: View {
     }
 }
 
+private struct LiveTranscriptText: View {
+    @ObservedObject var live: VoiceLiveModel
+    let hint: String
+
+    var body: some View {
+        if live.liveTranscript.isEmpty {
+            Text(hint)
+                .font(.callout)
+                .foregroundStyle(.white.opacity(0.58))
+                .multilineTextAlignment(.center)
+        } else {
+            Text(live.liveTranscript)
+                .font(.title3.weight(.medium))
+                .foregroundStyle(.white.opacity(0.94))
+                .multilineTextAlignment(.center)
+                .lineLimit(3)
+        }
+    }
+}
+
+private struct LiveTranscriptRow: View {
+    @ObservedObject var live: VoiceLiveModel
+
+    var body: some View {
+        if !live.liveTranscript.isEmpty {
+            HStack {
+                Text(live.liveTranscript)
+                    .font(.callout)
+                    .foregroundStyle(.white.opacity(0.62))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(Color.white.opacity(0.06)))
+                Spacer(minLength: 40)
+            }
+        }
+    }
+}
+
 private struct TurnRow: View {
     let turn: ChatTurn
 
@@ -254,6 +271,7 @@ private struct TurnRow: View {
 
 private struct FloatingVoiceButton: View {
     @EnvironmentObject var app: AppCoordinator
+    @ObservedObject var live: VoiceLiveModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var active: Bool {
@@ -284,7 +302,7 @@ private struct FloatingVoiceButton: View {
                             endPoint: .bottomTrailing
                         )
                     )
-                WaveformBars(level: app.voiceLevel, state: app.voiceState, active: active, reduceMotion: reduceMotion)
+                WaveformBars(live: live, state: app.voiceState, active: active, reduceMotion: reduceMotion)
             }
             .frame(width: 78, height: 78)
             .contentShape(Circle())
@@ -329,13 +347,13 @@ private struct FloatingVoiceButton: View {
 }
 
 private struct WaveformBars: View {
-    let level: Float
+    @ObservedObject var live: VoiceLiveModel
     let state: String
     let active: Bool
     let reduceMotion: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || !active)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: reduceMotion || !active)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             HStack(alignment: .center, spacing: 5) {
                 ForEach(0..<5, id: \.self) { index in
@@ -345,7 +363,7 @@ private struct WaveformBars: View {
                         .frame(width: 6, height: barHeight(index: index, time: t, weight: weights[index]))
                 }
             }
-            .animation(.easeOut(duration: 0.12), value: level)
+            .animation(.easeOut(duration: 0.12), value: live.level)
         }
         .accessibilityHidden(true)
     }
@@ -355,7 +373,7 @@ private struct WaveformBars: View {
             return 8 + 14 * weight
         }
         if state == "listening" {
-            return 8 + CGFloat(level) * 28 * weight
+            return 8 + CGFloat(live.level) * 28 * weight
         }
         let wave: Double
         if reduceMotion {

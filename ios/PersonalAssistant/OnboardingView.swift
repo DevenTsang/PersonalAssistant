@@ -37,16 +37,17 @@ struct OnboardingView: View {
                         }
                     }
 
-                    OnboardingCard(step: "02", title: "Keycloak 登录", icon: "person.crop.circle.badge.checkmark") {
-                        Text(app.auth.summary)
+                    OnboardingCard(step: "02", title: "登录", icon: "person.crop.circle.badge.checkmark") {
+                        Text(app.isLoggedIn ? "当前账号：\(AppCoordinator.userId)" : "未登录")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
                         if app.isLoggedIn {
                             Label("已登录", systemImage: "checkmark.circle.fill")
                                 .font(.callout)
                                 .foregroundStyle(.green)
                         } else {
-                            Button("Keycloak 登录") {
+                            Button("登录") {
                                 app.showLogin = true
                             }
                             .buttonStyle(.glassProminent)
@@ -55,28 +56,36 @@ struct OnboardingView: View {
                     }
 
                     OnboardingCard(step: "03", title: "机主声纹注册", icon: "lock.shield.fill") {
-                        Text("声纹仅在注册时提取 192 维特征并加密保存到本机 Keychain，不上传服务器、不保存音频。仅机主声音通过门控后才会上送语音识别文本。")
+                        Text("按下面这段话朗读一次即可注册。声纹仅保存在本机、不上传服务器、不保存音频；仅机主声音通过门控后才会上送语音识别文本。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        Text(AppCoordinator.enrollmentPassage)
+                            .font(.body)
+                            .lineSpacing(4)
+                            .textSelection(.enabled)
                         Toggle("我同意采集并仅在本机保存声纹", isOn: $consent)
                             .tint(MateTheme.accentDeep)
-                        if app.isEnrolling || !app.enrollMessage.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ProgressView(value: Double(app.enrollProgress), total: 3)
-                                    .tint(MateTheme.accentDeep)
-                                Text("进度 \(app.enrollProgress)/3：\(app.enrollMessage)")
+                        if app.isEnrolling {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("正在录音，请朗读上面这段话（读完停顿会自动结束）")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
+                        } else if !app.enrollMessage.isEmpty {
+                            Text(app.enrollMessage)
+                                .font(.caption)
+                                .foregroundStyle(.orange)
                         }
-                        Button(app.isEnrolling ? "注册中…" : "开始注册（3 段 × 3 秒）") {
+                        Button(app.isEnrolling ? "注册中…" : (app.hasVoiceprint ? "重新注册" : "注册声纹")) {
                             Task { await app.enrollOwner() }
                         }
                         .disabled(!consent || !app.isLoggedIn || app.isEnrolling)
                         .buttonStyle(.glassProminent)
                         .tint(MateTheme.accentDeep)
                         if app.hasVoiceprint {
-                            Label("声纹已保存到本机", systemImage: "checkmark.seal.fill")
+                            Label("声纹已注册", systemImage: "checkmark.seal.fill")
                                 .font(.callout)
                                 .foregroundStyle(.green)
                         }

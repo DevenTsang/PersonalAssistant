@@ -84,6 +84,9 @@ final class VoiceEngine {
     private var lastLevelAt = Date.distantPast
     private var bargeSpeechMs = 0
     private var enrollBuffer: [Float] = []
+    private var enrollSpeechSeen = false
+    private var enrollLastSpeechAt = Date.distantPast
+    private var enrollSilenceDone = false
     private var asrFedChunks = 0
     private let bargeInStartGate: TimeInterval = 0.4
     private let bargeInSustainedMs = 250
@@ -108,6 +111,7 @@ final class VoiceEngine {
     private var ttsIndex = 0
     private var ttsOutstanding = 0
     private var ttsSynthDoneAll = true
+    private var ttsStreamEnded = true
 
     init(log: AppLog) {
         self.log = log
@@ -736,33 +740,48 @@ final class VoiceEngine {
 
     // MARK: - enrollment (owner voiceprint sample)
 
-    func recordEnrollmentSample(duration: TimeInterval = 3.0) async -> [Float]? {
+    func recordEnrollmentSample(maxDuration: TimeInterval = 20.0) async -> [Float]? {
         let st = getState()
         guard isRunning(), st == .idle || st == .listening else {
             log.log("LOOP: enroll requires running and idle/listening state (state=\(st.rawValue))")
             return nil
         }
-        transition(to: .enrolling, reason: "enroll owner sample")
-        audioQueue.sync { self.enrollBuffer = [] }
-        log.log(String(format: "SPK: enroll recording %.1fs ...", duration))
+        transition(to: .enrolling, reason: "enroll owner passage")
+        audioQueue.sync {
+            self.enrollBuffer = []
+            self.enrollSpeechSeen = false
+            self.enrollLastSpeechAt = Date.distantPast
+            self.enrollSilenceDone = false
+        }
+        log.log(String(format: "SPK: enroll recording passage max %.1fs ...", maxDuration))
         let t0 = Date()
-        try? await Task.sleep(for: .seconds(duration))
-        let samples: [Float] = audioQueue.sync {
+        while Date().timeIntervalSince(t0) < maxDuration {
+            try? await Task.sleep(for: .milliseconds(100))
+            let done = audioQueue.sync { self.enrollSilenceDone }
+            if done { break }
+            if !isRunning() || getState() != .enrolling { break }
+        }
+        let captured: (samples: [Float], speechSeen: Bool) = audioQueue.sync {
             let s = self.enrollBuffer
             self.enrollBuffer = []
-            return s
+            self.enrollSilenceDone = false
+            return (s, self.enrollSpeechSeen)
         }
         guard isRunning(), getState() == .enrolling else { return nil }
-        let captured = Date()
-        log.log(String(format: "SPK: captured %.2fs in %.2fs, computing embedding...", Double(samples.count) / 16000.0, captured.timeIntervalSince(t0)))
-        let emb = computeEmbedding(samples)
-        transition(to: .idle, reason: "enroll sample done")
+        let dur = Double(captured.samples.count) / 16000.0
+        log.log(String(format: "SPK: captured %.2fs in %.2fs speechSeen=%@, computing embedding...", dur, Date().timeIntervalSince(t0), captured.speechSeen ? "Y" : "N"))
+        transition(to: .idle, reason: "enroll passage done")
+        guard captured.speechSeen, dur >= 3.0 else {
+            log.log(String(format: "SPK: enrollment speech too short (dur=%.2fs)", dur))
+            return nil
+        }
+        let emb = computeEmbedding(captured.samples)
         guard !emb.isEmpty else {
             log.log("SPK: embedding empty")
             return nil
         }
         let norm = sqrt(emb.reduce(0) { $0 + $1 * $1 })
-        log.log(String(format: "SPK: sample embedding dim=%d norm=%.3f", emb.count, norm))
+        log.log(String(format: "SPK: passage embedding dim=%d norm=%.3f", emb.count, norm))
         return emb
     }
 
@@ -817,6 +836,14 @@ final class VoiceEngine {
         switch st {
         case .enrolling:
             enrollBuffer.append(contentsOf: samples)
+            let db = rmsDb(samples)
+            let now = Date()
+            if db >= -42.0 {
+                enrollSpeechSeen = true
+                enrollLastSpeechAt = now
+            } else if enrollSpeechSeen && !enrollSilenceDone && now.timeIntervalSince(enrollLastSpeechAt) >= 2.0 {
+                enrollSilenceDone = true
+            }
         case .idle:
             break
         case .listening:
@@ -1060,6 +1087,19 @@ final class VoiceEngine {
         var partialCount = 0
         var finalCount = 0
         var loggedCalls = Set<String>()
+        var segmenter = StreamingSpeechSegmenter()
+        var streamedRaw = ""
+        var speechGen: Int?
+
+        func emitSpeech(_ chunks: [String]) {
+            for chunk in chunks {
+                if let gen = speechGen {
+                    self.appendSpeechChunk(chunk, gen: gen)
+                } else {
+                    speechGen = self.beginStreamingSpeech(first: chunk)
+                }
+            }
+        }
         log.log("SSE: POST /run_sse sessionId=\(sid.prefix(8))… text=\(text.prefix(30))")
         do {
             let (bytes, response) = try await URLSession.shared.bytes(for: req)
@@ -1099,9 +1139,16 @@ final class VoiceEngine {
                 if stepText.isEmpty { continue }
                 if partial {
                     partialCount += 1
-                    if !inPartial { revealed = ""; inPartial = true }
+                    if !inPartial {
+                        revealed = ""
+                        inPartial = true
+                        streamedRaw = ""
+                        segmenter = StreamingSpeechSegmenter()
+                    }
                     revealed += stepText
                     publishText(revealed)
+                    streamedRaw += stepText
+                    emitSpeech(segmenter.feed(stepText))
                 } else {
                     finalCount += 1
                     finalText = stepText
@@ -1109,6 +1156,22 @@ final class VoiceEngine {
                     inPartial = false
                     log.log("SSE: FINAL[\(finalCount)] at \(fmt(Date().timeIntervalSince(t0)))s len=\(stepText.count)")
                     publishText(revealed)
+                    var finalDelta = ""
+                    if streamedRaw.isEmpty {
+                        finalDelta = stepText
+                    } else if stepText.hasPrefix(streamedRaw) {
+                        finalDelta = String(stepText.dropFirst(streamedRaw.count))
+                    } else if speechGen == nil {
+                        finalDelta = stepText
+                        streamedRaw = ""
+                    }
+                    if !finalDelta.isEmpty {
+                        streamedRaw += finalDelta
+                        emitSpeech(segmenter.feed(finalDelta))
+                    }
+                    emitSpeech(segmenter.finish())
+                    segmenter = StreamingSpeechSegmenter()
+                    streamedRaw = ""
                 }
             }
             log.log("SSE: done partial=\(partialCount) final=\(finalCount) total=\(fmt(Date().timeIntervalSince(t0)))s")
@@ -1123,16 +1186,34 @@ final class VoiceEngine {
             log.log("SSE: error \(error.localizedDescription)")
         }
         if Task.isCancelled { return }
-        guard isRunning(), getState() == .thinking else { return }
+        guard isRunning() else { return }
+        let endState = getState()
+        guard endState == .thinking || endState == .speaking else { return }
         let answer = (finalText.isEmpty ? revealed : finalText).trimmingCharacters(in: .whitespacesAndNewlines)
+        if let gen = speechGen {
+            emitSpeech(segmenter.finish())
+            endSpeechStream(gen: gen)
+            log.log("LOOP: streaming TTS complete feed len=\(answer.count)")
+            return
+        }
         guard !answer.isEmpty else {
             log.log("LOOP: empty reply, resume")
             resumeListeningOrStandby(reason: "empty reply")
             return
         }
-        log.log("LOOP: reply ready len=\(answer.count), speaking")
-        transition(to: .speaking, reason: "TTS start")
-        startSpeech(answer)
+        var fallbackSegmenter = StreamingSpeechSegmenter()
+        let chunks = fallbackSegmenter.feed(answer) + fallbackSegmenter.finish()
+        guard !chunks.isEmpty else {
+            log.log("TTS: no speakable text after sanitize")
+            resumeListeningOrStandby(reason: "empty TTS")
+            return
+        }
+        log.log("LOOP: reply ready len=\(answer.count), streaming TTS")
+        let gen = beginStreamingSpeech(first: chunks[0])
+        for chunk in chunks.dropFirst() {
+            appendSpeechChunk(chunk, gen: gen)
+        }
+        endSpeechStream(gen: gen)
     }
 
     // MARK: - TTS on same engine
@@ -1206,26 +1287,40 @@ final class VoiceEngine {
         return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func startSpeech(_ text: String) {
-        let spoken = sanitizeForSpeech(text)
-        if spoken.count != text.count {
-            log.log("TTS: sanitized for speech \(text.count) -> \(spoken.count) chars")
-        }
-        let chunks = splitSentences(spoken)
-        guard !chunks.isEmpty else {
-            log.log("TTS: no speakable text after sanitize")
-            resumeListeningOrStandby(reason: "empty TTS")
-            return
-        }
+    private func beginStreamingSpeech(first: String) -> Int {
         let gen = nextTTSGen()
-        log.log("TTS: start \(chunks.count) chunks: \(chunks.prefix(3).joined(separator: " | "))")
+        log.log("TTS: streaming start first=\(first.prefix(24))")
+        transition(to: .speaking, reason: "TTS streaming start")
         ttsQueue.async { [weak self] in
             guard let self, self.getActiveTTSGen() == gen else { return }
-            self.ttsChunks = chunks
+            self.ttsChunks = [first]
             self.ttsIndex = 0
             self.ttsOutstanding = 0
             self.ttsSynthDoneAll = false
+            self.ttsStreamEnded = false
             self.startNextChunk(gen: gen)
+        }
+        return gen
+    }
+
+    private func appendSpeechChunk(_ chunk: String, gen: Int) {
+        ttsQueue.async { [weak self] in
+            guard let self, self.getActiveTTSGen() == gen else { return }
+            self.ttsChunks.append(chunk)
+            if self.ttsSynthDoneAll {
+                self.ttsSynthDoneAll = false
+                self.startNextChunk(gen: gen)
+            }
+        }
+    }
+
+    private func endSpeechStream(gen: Int) {
+        ttsQueue.async { [weak self] in
+            guard let self, self.getActiveTTSGen() == gen else { return }
+            self.ttsStreamEnded = true
+            if self.ttsSynthDoneAll {
+                self.checkPlaybackFinished(gen: gen)
+            }
         }
     }
 
@@ -1298,12 +1393,11 @@ final class VoiceEngine {
 
     private func checkPlaybackFinished(gen: Int) {
         guard getActiveTTSGen() == gen else { return }
-        if ttsSynthDoneAll && ttsOutstanding == 0 {
-            log.log("TTS: playback finished")
-            setActiveTTSGen(0)
-            if getState() == .speaking {
-                resumeListeningOrStandby(reason: "TTS finished")
-            }
+        guard ttsStreamEnded, ttsSynthDoneAll, ttsOutstanding == 0 else { return }
+        log.log("TTS: playback finished")
+        setActiveTTSGen(0)
+        if getState() == .speaking {
+            resumeListeningOrStandby(reason: "TTS finished")
         }
     }
 
@@ -1316,6 +1410,7 @@ final class VoiceEngine {
             self.ttsIndex = 0
             self.ttsOutstanding = 0
             self.ttsSynthDoneAll = true
+            self.ttsStreamEnded = true
             if active {
                 _ = self.synth.stopSpeaking(at: .immediate)
                 self.player.stop()
@@ -1327,5 +1422,118 @@ final class VoiceEngine {
         cancelChat()
         stopSpeech()
         log.log("LOOP: barge-in handled (TTS/SSE stopped, listening for new command)")
+    }
+}
+
+private struct StreamingSpeechSegmenter {
+    private enum LineMode: Equatable { case unknown, normal }
+    private var inFence = false
+    private var lineRaw = ""
+    private var lineMode: LineMode = .unknown
+    private var dropLine = false
+    private var sentence = ""
+    private var firstChunk = true
+
+    private static let strong: Set<Character> = ["。", "！", "？", "；"]
+    private static let weak: Set<Character> = ["，", "、"]
+    private static let unitSuffix: Set<Character> = ["万", "亿", "千", "百", "十", "元", "圆", "%", "‰", "个", "人", "年", "月", "日", "天", "倍", "成", "度", "秒", "分", "时", "件", "次", "点", "位", "家", "条", "项", "名", "张", "台", "辆"]
+
+    mutating func feed(_ delta: String) -> [String] {
+        var out: [String] = []
+        for ch in delta {
+            if ch == "\n" {
+                finishLine(&out)
+            } else {
+                lineRaw.append(ch)
+                classifyLineIfNeeded()
+                guard !inFence, !dropLine, lineMode == .normal else { continue }
+                sentence.append(ch)
+                if Self.strong.contains(ch) {
+                    out.append(contentsOf: flush())
+                } else if Self.weak.contains(ch) {
+                    let limit = firstChunk ? 15 : 28
+                    if sentence.count >= limit - 4 {
+                        out.append(contentsOf: flush())
+                    }
+                } else {
+                    let limit = firstChunk ? 15 : 28
+                    if sentence.count >= limit {
+                        let last = sentence.last
+                        let numericTail = (last?.isNumber ?? false) || last == "." || last == "," || (last.map { Self.unitSuffix.contains($0) } ?? false)
+                        if !numericTail || sentence.count >= 48 {
+                            out.append(contentsOf: flush())
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    mutating func finish() -> [String] {
+        var out: [String] = []
+        finishLine(&out)
+        out.append(contentsOf: flush())
+        return out
+    }
+
+    private mutating func classifyLineIfNeeded() {
+        guard lineMode == .unknown else { return }
+        let trimmed = lineRaw.drop(while: { $0 == " " || $0 == "\t" })
+        guard let first = trimmed.first else { return }
+        if first == "`" || first == "~" {
+            if trimmed.count < 3 {
+                if !"```".hasPrefix(String(trimmed)) { lineMode = .normal }
+                return
+            }
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                dropLine = true
+            }
+            lineMode = .normal
+            return
+        }
+        if first == "|" || first == "$" || first == "\\" {
+            dropLine = true
+        }
+        lineMode = .normal
+    }
+
+    private mutating func finishLine(_ out: inout [String]) {
+        let trimmed = lineRaw.trimmingCharacters(in: .whitespaces)
+        let isFence = trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~")
+        if isFence {
+            inFence.toggle()
+            sentence = ""
+        } else if !inFence && !dropLine {
+            out.append(contentsOf: flush())
+        } else if dropLine && !inFence {
+            sentence = ""
+        }
+        lineRaw = ""
+        lineMode = .unknown
+        dropLine = false
+    }
+
+    private mutating func flush() -> [String] {
+        let raw = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        sentence = ""
+        guard !raw.isEmpty else { return [] }
+        let cleaned = Self.clean(raw)
+        guard !cleaned.isEmpty, cleaned.contains(where: { $0.isLetter || $0.isNumber }) else { return [] }
+        firstChunk = false
+        return [cleaned]
+    }
+
+    private static func clean(_ text: String) -> String {
+        var s = text
+        s = s.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "")
+        s = s.replacingOccurrences(of: "`", with: "").replacingOccurrences(of: "$", with: "")
+        if let rx = try? NSRegularExpression(pattern: "!?\\[([^\\]]*)\\]\\([^)]*\\)") {
+            s = rx.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
+        }
+        var l = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        while l.hasPrefix("#") { l.removeFirst() }
+        if l.hasPrefix("- ") || l.hasPrefix("* ") { l.removeFirst(2) }
+        return l.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
