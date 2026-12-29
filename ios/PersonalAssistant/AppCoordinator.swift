@@ -48,6 +48,8 @@ final class AppCoordinator: ObservableObject {
     @Published var notice = ""
 
     private var assistantTurnID: UUID?
+    private var pendingAssistantText: String?
+    private var assistantFlushTask: Task<Void, Never>?
     private var didBootstrap = false
     private var starting = false
     private var cancellables = Set<AnyCancellable>()
@@ -104,15 +106,34 @@ final class AppCoordinator: ObservableObject {
     }
 
     private func addUserTurn(_ text: String) {
+        assistantFlushTask?.cancel()
+        assistantFlushTask = nil
+        pendingAssistantText = nil
         assistantTurnID = nil
         turns.append(ChatTurn(role: .user, text: text))
     }
 
     private func updateAssistantTurn(_ text: String) {
         if text.isEmpty {
+            assistantFlushTask?.cancel()
+            assistantFlushTask = nil
+            pendingAssistantText = nil
             assistantTurnID = nil
             return
         }
+        pendingAssistantText = text
+        guard assistantFlushTask == nil else { return }
+        assistantFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.assistantFlushTask = nil
+            guard let pending = self.pendingAssistantText else { return }
+            self.pendingAssistantText = nil
+            self.applyAssistantTurn(pending)
+        }
+    }
+
+    private func applyAssistantTurn(_ text: String) {
         if let id = assistantTurnID, let idx = turns.firstIndex(where: { $0.id == id }) {
             turns[idx].text = text
         } else {

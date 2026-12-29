@@ -4,6 +4,9 @@ import UIKit
 struct MainVoiceView: View {
     @EnvironmentObject var app: AppCoordinator
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var autoFollow = true
+    @State private var isNearBottom = true
+    @State private var followTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
@@ -89,7 +92,7 @@ struct MainVoiceView: View {
     private var conversation: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 20) {
                     ForEach(app.turns) { turn in
                         TurnRow(turn: turn)
                     }
@@ -104,23 +107,52 @@ struct MainVoiceView: View {
                             Spacer(minLength: 40)
                         }
                     }
-                    Color.clear.frame(height: 1).id("bottom")
+                    Color.clear.frame(height: 116).id("bottom")
                 }
-                .padding(.horizontal, 18)
+                .padding(.horizontal, 16)
                 .padding(.top, 56)
-                .padding(.bottom, 116)
             }
             .scrollIndicators(.hidden)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                let visibleBottom = geometry.contentOffset.y + geometry.containerSize.height - geometry.contentInsets.bottom
+                return geometry.contentSize.height - visibleBottom <= 160
+            } action: { _, nearBottom in
+                isNearBottom = nearBottom
+                if nearBottom {
+                    autoFollow = true
+                }
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 6)
+                    .onChanged { _ in
+                        autoFollow = false
+                    }
+                    .onEnded { _ in
+                        if isNearBottom {
+                            autoFollow = true
+                        }
+                    }
+            )
             .onChange(of: app.turns.count) { _, _ in
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                autoFollow = true
+                followTask?.cancel()
+                DispatchQueue.main.async {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
             }
             .onChange(of: app.turns.last?.text) { _, _ in
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                }
+                scheduleFollow(proxy)
             }
+        }
+    }
+
+    private func scheduleFollow(_ proxy: ScrollViewProxy) {
+        guard autoFollow else { return }
+        followTask?.cancel()
+        followTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 70_000_000)
+            guard !Task.isCancelled, autoFollow else { return }
+            proxy.scrollTo("bottom", anchor: .bottom)
         }
     }
 
