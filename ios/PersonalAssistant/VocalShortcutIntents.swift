@@ -20,7 +20,7 @@ struct StartVoiceAssistantIntent: AppIntent {
 }
 
 struct StartVoiceWakeIntent: AppIntent {
-    static var title: LocalizedStringResource = "语音唤醒·你好小May"
+    static var title: LocalizedStringResource = "你好小May"
     static var description = IntentDescription("通过 Vocal Shortcuts 用「你好小May」唤醒 Mate")
     static let openAppWhenRun: Bool = true
 
@@ -32,7 +32,7 @@ struct StartVoiceWakeIntent: AppIntent {
 }
 
 struct StartVoiceMayMayIntent: AppIntent {
-    static var title: LocalizedStringResource = "语音唤醒·小May小May"
+    static var title: LocalizedStringResource = "小May小May"
     static var description = IntentDescription("通过 Vocal Shortcuts 用「小May小May」唤醒 Mate")
     static let openAppWhenRun: Bool = true
 
@@ -57,13 +57,13 @@ struct PersonalAssistantShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: StartVoiceWakeIntent(),
             phrases: ["你好小May \(.applicationName)"],
-            shortTitle: "语音唤醒·你好小May",
+            shortTitle: "你好小May",
             systemImageName: "waveform"
         )
         AppShortcut(
             intent: StartVoiceMayMayIntent(),
             phrases: ["小May小May \(.applicationName)"],
-            shortTitle: "语音唤醒·小May小May",
+            shortTitle: "小May小May",
             systemImageName: "waveform"
         )
     }
