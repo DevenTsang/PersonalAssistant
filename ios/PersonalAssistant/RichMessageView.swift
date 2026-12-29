@@ -205,8 +205,7 @@ struct RichMessageView: View {
                 case .prose(let source):
                     proseView(source)
                 case .mermaid(let source):
-                    MermaidView(source, spacing: .compact)
-                        .frame(maxWidth: .infinity)
+                    MermaidSegmentView(source: source)
                 case .infographic(let source, let complete):
                     InfographicSegmentView(dsl: source, isComplete: complete)
                 }
@@ -220,12 +219,9 @@ struct RichMessageView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         if let onReplay {
             markdown
-                .overlay {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            onReplay()
-                        }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    onReplay()
                 }
         } else {
             markdown

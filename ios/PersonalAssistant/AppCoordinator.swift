@@ -287,7 +287,10 @@ final class AppCoordinator: ObservableObject {
     }
 
     func stopVoice(reason: String) async {
-        guard voiceRunning || voiceState != "stopped" else { return }
+        guard voiceRunning || voiceState != "stopped" else {
+            await engine.stop()
+            return
+        }
         await engine.stop()
         voiceRunning = false
         voiceState = "stopped"
@@ -304,15 +307,15 @@ final class AppCoordinator: ObservableObject {
 
     func replaySpeech(for turn: ChatTurn) {
         guard turn.role == .assistant else { return }
-        guard voiceRunning, !isEnrolling else {
-            notice = "语音未运行，请轻点底部按钮开启"
-            log.log("APP: replay skipped voiceRunning=\(voiceRunning) isEnrolling=\(isEnrolling)")
+        guard !isEnrolling else {
+            notice = "正在注册声纹，请稍候"
+            log.log("APP: replay skipped isEnrolling")
             return
         }
         if engine.replaySpeech(from: turn.text) {
-            log.log("APP: replay started")
+            log.log("APP: replay started voiceRunning=\(voiceRunning) state=\(voiceState)")
         } else {
-            log.log("APP: replay not started")
+            log.log("APP: replay not started voiceRunning=\(voiceRunning) state=\(voiceState)")
         }
     }
 

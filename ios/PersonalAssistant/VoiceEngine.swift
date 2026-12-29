@@ -39,6 +39,7 @@ final class VoiceEngine {
     private var activeTTSGen = 0
     private var ttsGenCounter = 0
     private var audioSuspended = false
+    private var playbackOnly = false
     private var lastTapAt = Date()
     private var zeroAudioSeconds: Double = 0
 
@@ -181,6 +182,15 @@ final class VoiceEngine {
         lock.lock(); audioSuspended = value; lock.unlock()
     }
 
+    private func isPlaybackOnly() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return playbackOnly
+    }
+
+    private func setPlaybackOnly(_ value: Bool) {
+        lock.lock(); playbackOnly = value; lock.unlock()
+    }
+
     private func cancelChat() {
         lock.lock(); let task = chatTask; chatTask = nil; lock.unlock()
         task?.cancel()
@@ -247,14 +257,22 @@ final class VoiceEngine {
 
     @discardableResult
     func replaySpeech(from markdown: String) -> Bool {
-        guard isRunning(), !isAudioSuspended() else {
-            log.log("REPLAY: engine not running or suspended")
-            return false
-        }
+        let running = isRunning()
         let st = getState()
-        guard st == .listening || st == .idle || st == .thinking || st == .speaking else {
-            log.log("REPLAY: blocked state=\(st.rawValue)")
-            return false
+        if running {
+            guard !isAudioSuspended() else {
+                log.log("REPLAY: engine suspended")
+                return false
+            }
+            guard st == .listening || st == .idle || st == .thinking || st == .speaking else {
+                log.log("REPLAY: blocked state=\(st.rawValue)")
+                return false
+            }
+        } else {
+            guard st == .stopped else {
+                log.log("REPLAY: blocked stopped-state=\(st.rawValue)")
+                return false
+            }
         }
         var router = SpeechChannelRouter()
         let chunks = router.feed(markdown) + router.finish()
@@ -262,15 +280,66 @@ final class VoiceEngine {
             log.log("REPLAY: no speakable text")
             return false
         }
-        cancelChat()
+        if !running {
+            guard startPlaybackOnlySession() else {
+                log.log("REPLAY: playback-only start failed")
+                return false
+            }
+        }
+        if running {
+            cancelChat()
+        }
         stopSpeech()
+        if !running {
+            setPlaybackOnly(true)
+        }
         let gen = beginStreamingSpeech(first: chunks[0])
         for chunk in chunks.dropFirst() {
             appendSpeechChunk(chunk, gen: gen)
         }
         endSpeechStream(gen: gen)
-        log.log("REPLAY: start chunks=\(chunks.count)")
+        log.log("REPLAY: start chunks=\(chunks.count) playbackOnly=\(!running)")
         return true
+    }
+
+    private func startPlaybackOnlySession() -> Bool {
+        if isPlaybackOnly(), engine.isRunning {
+            return true
+        }
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setActive(true)
+        } catch {
+            log.log("REPLAY: playback session error \(error.localizedDescription)")
+            return false
+        }
+        if !playerAttached {
+            engine.attach(player)
+            playerAttached = true
+        }
+        engine.disconnectNodeOutput(player)
+        engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            log.log("REPLAY: playback engine start error \(error.localizedDescription)")
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            return false
+        }
+        setAudioSuspended(false)
+        return true
+    }
+
+    private func stopPlaybackOnlySession() {
+        if engine.isRunning {
+            engine.stop()
+        }
+        player.stop()
+        setPlaybackOnly(false)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        log.log("REPLAY: playback-only session stopped")
     }
 
     private func resumeAudio(reason: String) {
@@ -360,6 +429,10 @@ final class VoiceEngine {
 
     func start(baseURL: String, cookie: String, userId: String, sessionId: String, ownerEmbedding: [Float]?) async -> Bool {
         guard !isRunning() else { return true }
+        if isPlaybackOnly() {
+            stopSpeech()
+            stopPlaybackOnlySession()
+        }
         setStartError(nil)
         lock.lock()
         config = Config(baseURL: baseURL, cookie: cookie, userId: userId)
@@ -742,6 +815,12 @@ final class VoiceEngine {
     }
 
     func stop() async {
+        if isPlaybackOnly() && !isRunning() {
+            stopSpeech()
+            stopPlaybackOnlySession()
+            log.log("LOOP: stopped playback-only")
+            return
+        }
         guard isRunning() else { return }
         setRunning(false)
         transition(to: .stopped, reason: "stop")
@@ -1316,7 +1395,9 @@ final class VoiceEngine {
     private func beginStreamingSpeech(first: String) -> Int {
         let gen = nextTTSGen()
         log.log("TTS: streaming start first=\(first.prefix(24))")
-        transition(to: .speaking, reason: "TTS streaming start")
+        if !isPlaybackOnly() {
+            transition(to: .speaking, reason: "TTS streaming start")
+        }
         ttsQueue.async { [weak self] in
             guard let self, self.getActiveTTSGen() == gen else { return }
             self.ttsChunks = [first]
@@ -1421,7 +1502,15 @@ final class VoiceEngine {
         guard getActiveTTSGen() == gen else { return }
         guard ttsStreamEnded, ttsSynthDoneAll, ttsOutstanding == 0 else { return }
         log.log("TTS: playback finished")
+        let wasPlaybackOnly = isPlaybackOnly()
         setActiveTTSGen(0)
+        if wasPlaybackOnly {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.getActiveTTSGen() == 0, self.isPlaybackOnly() else { return }
+                self.stopPlaybackOnlySession()
+            }
+            return
+        }
         if getState() == .speaking {
             resumeListeningOrStandby(reason: "TTS finished")
         }

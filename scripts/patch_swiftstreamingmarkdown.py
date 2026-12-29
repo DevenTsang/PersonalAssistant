@@ -3,12 +3,203 @@ import stat
 import sys
 from pathlib import Path
 
-OLD = """    if self.parent is Paragraph && self.indexInParent == 0 && self.parent?.parent is ListItem && parent?.indexInParent == 0 {
+STRONG_ORIGINAL = """    if self.parent is Paragraph && self.indexInParent == 0 && self.parent?.parent is ListItem && parent?.indexInParent == 0 {
       newContainer[.foregroundColor] = MDColor(config.inlineStyle.boldTextColor)
     }
 """
-NEW = """    newContainer[.foregroundColor] = MDColor(config.inlineStyle.boldTextColor)
+STRONG_V1 = """    newContainer[.foregroundColor] = MDColor(config.inlineStyle.boldTextColor)
 """
+STRONG_V2 = """    newContainer[.foregroundColor] = MDColor(config.inlineStyle.boldTextColor)
+    newContainer[.backgroundColor] = MDColor(config.inlineStyle.boldTextColor).withAlphaComponent(0.20)
+"""
+
+EMPHASIS_FONT_BLOCK = """    if let currentTextFonts = attributeContainer[.typography] as? TextFonts {
+      let currentFont = attributeContainer[.font] as? MDFont
+      newContainer[.font] = currentFont.map { currentTextFonts.italicize(font: $0) } ?? currentTextFonts.italic
+    } else {
+      newContainer[.font] = config.paragraphStyle.textFonts.italic ?? config.paragraphStyle.textFonts.normal
+    }
+"""
+EMPHASIS_PATCHED = EMPHASIS_FONT_BLOCK + """    newContainer[.foregroundColor] = MDColor(config.inlineStyle.boldTextColor)
+"""
+
+PARAGRAPH_SELECTABLE_OLD = """    isEditable = false
+    isSelectable = true
+    isScrollEnabled = false
+"""
+PARAGRAPH_SELECTABLE_NEW = """    isEditable = false
+    isSelectable = false
+    isScrollEnabled = false
+"""
+
+TABLE_CONVERTER_OLD = """    var bodyContainer = attributeContainer
+    var headerContainer = attributeContainer
+    bodyContainer[.font] = config.tableStyle.textFonts.normal
+    bodyContainer[.typography] = config.tableStyle.textFonts
+    headerContainer[.font] = config.tableStyle.textFonts.bold ?? config.tableStyle.textFonts.normal
+    headerContainer[.typography] = config.tableStyle.textFonts
+"""
+TABLE_CONVERTER_NEW = """    var bodyContainer = attributeContainer
+    var headerContainer = attributeContainer
+    bodyContainer[.font] = config.tableStyle.textFonts.normal
+    bodyContainer[.typography] = config.tableStyle.textFonts
+    bodyContainer[.foregroundColor] = MDColor(config.tableStyle.regularTextColor)
+    headerContainer[.font] = config.tableStyle.textFonts.bold ?? config.tableStyle.textFonts.normal
+    headerContainer[.typography] = config.tableStyle.textFonts
+    headerContainer[.foregroundColor] = MDColor(config.tableStyle.headerTextColor)
+"""
+
+TABLE_LAYOUT_OLD = """struct TableLayout: Layout {
+  struct CacheData {
+    let columnWidths: [CGFloat]
+    let rowHeights: [CGFloat]
+  }
+
+  let columnCount: Int
+  let columnMaxWidths: [CGFloat]
+
+  private let defaultRowHeight: CGFloat = 44
+
+  func makeCache(subviews: Subviews) -> CacheData {
+    guard columnCount > 0 else { return CacheData(columnWidths: [], rowHeights: []) }
+    let rowCount = subviews.count / columnCount
+
+    var columnWidths = Array(repeating: CGFloat(0), count: columnCount)
+    for row in 0..<rowCount {
+      for col in 0..<columnCount {
+        let index = row * columnCount + col
+        let size = subviews[index].sizeThatFits(.unspecified)
+        columnWidths[col] = min(max(columnWidths[col], size.width), columnMaxWidths[col])
+      }
+    }
+
+    var rowHeights = Array(repeating: CGFloat(0), count: rowCount)
+    for row in 0..<rowCount {
+      var rowHeight: CGFloat = 0
+      for col in 0..<columnCount {
+        let index = row * columnCount + col
+        let height = subviews[index].sizeThatFits(.init(width: columnWidths[col], height: nil)).height
+        let cellHeight = height.isFinite ? height : defaultRowHeight
+        rowHeight = max(rowHeight, cellHeight)
+      }
+      rowHeights[row] = rowHeight
+    }
+
+    return CacheData(columnWidths: columnWidths, rowHeights: rowHeights)
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout CacheData) -> CGSize {
+    let totalWidth = cache.columnWidths.reduce(0, +)
+    let totalHeight = cache.rowHeights.reduce(0, +)
+    return CGSize(width: totalWidth, height: totalHeight)
+  }
+"""
+
+TABLE_LAYOUT_NEW = """struct TableLayout: Layout {
+  struct CacheData {
+    let columnWidths: [CGFloat]
+    let rowHeights: [CGFloat]
+  }
+
+  let columnCount: Int
+  let availableWidth: CGFloat
+
+  private let defaultRowHeight: CGFloat = 44
+  private let minColumnWidth: CGFloat = 96
+
+  func makeCache(subviews: Subviews) -> CacheData {
+    buildCache(subviews: subviews, width: availableWidth)
+  }
+
+  func updateCache(_ cache: inout CacheData, subviews: Subviews) {
+    cache = buildCache(subviews: subviews, width: availableWidth)
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout CacheData) -> CGSize {
+    let width = availableWidth > 0 ? availableWidth : (proposal.width ?? 0)
+    cache = buildCache(subviews: subviews, width: width)
+    let totalWidth = cache.columnWidths.reduce(0, +)
+    let totalHeight = cache.rowHeights.reduce(0, +)
+    return CGSize(width: totalWidth, height: totalHeight)
+  }
+
+  private func buildCache(subviews: Subviews, width: CGFloat) -> CacheData {
+    guard columnCount > 0, subviews.count >= columnCount else {
+      return CacheData(columnWidths: [], rowHeights: [])
+    }
+    let rowCount = subviews.count / columnCount
+    var intrinsic = Array(repeating: CGFloat(0), count: columnCount)
+    for row in 0..<rowCount {
+      for col in 0..<columnCount {
+        let size = subviews[row * columnCount + col].sizeThatFits(.unspecified)
+        intrinsic[col] = max(intrinsic[col], size.width.isFinite ? size.width : minColumnWidth)
+      }
+    }
+
+    let targetWidth = max(width, minColumnWidth * CGFloat(columnCount))
+    let totalIntrinsic = intrinsic.reduce(0, +)
+    var columnWidths = intrinsic
+    if targetWidth > 0 {
+      if totalIntrinsic <= targetWidth {
+        let extra = targetWidth - totalIntrinsic
+        if totalIntrinsic > 0 {
+          for col in 0..<columnCount {
+            columnWidths[col] += extra * (intrinsic[col] / totalIntrinsic)
+          }
+        } else {
+          for col in 0..<columnCount {
+            columnWidths[col] = targetWidth / CGFloat(columnCount)
+          }
+        }
+      } else {
+        let order = (0..<columnCount).sorted { intrinsic[$0] < intrinsic[$1] }
+        var remaining = targetWidth
+        var left = columnCount
+        for col in order {
+          let fair = remaining / CGFloat(max(left, 1))
+          let widthForColumn = max(minColumnWidth, min(intrinsic[col], max(fair, minColumnWidth)))
+          columnWidths[col] = widthForColumn
+          remaining -= widthForColumn
+          left -= 1
+        }
+        let diff = targetWidth - columnWidths.reduce(0, +)
+        if abs(diff) > 0.5, let last = order.last {
+          columnWidths[last] = max(minColumnWidth, columnWidths[last] + diff)
+        }
+      }
+    }
+
+    var rowHeights = Array(repeating: CGFloat(0), count: rowCount)
+    for row in 0..<rowCount {
+      var rowHeight: CGFloat = 0
+      for col in 0..<columnCount {
+        let index = row * columnCount + col
+        let height = subviews[index].sizeThatFits(.init(width: columnWidths[col], height: nil)).height
+        let cellHeight = height.isFinite ? height : defaultRowHeight
+        rowHeight = max(rowHeight, cellHeight)
+      }
+      rowHeights[row] = rowHeight
+    }
+    return CacheData(columnWidths: columnWidths, rowHeights: rowHeights)
+  }
+"""
+
+
+def patch_file(root: Path, rel: str, marker: str, candidates: list[tuple[str, str]]) -> None:
+    target = root / rel
+    if not target.is_file():
+        raise RuntimeError(f"target not found: {target}")
+    text = target.read_text(encoding="utf-8")
+    if marker in text:
+        print(f"patch: already applied: {rel}")
+        return
+    for old, new in candidates:
+        if old in text:
+            target.chmod(target.stat().st_mode | stat.S_IWUSR)
+            target.write_text(text.replace(old, new, 1), encoding="utf-8")
+            print(f"patch: applied: {rel}")
+            return
+    raise RuntimeError(f"expected source block not found in {rel}; upstream source changed")
 
 
 def main() -> int:
@@ -16,21 +207,78 @@ def main() -> int:
         print("usage: patch_swiftstreamingmarkdown.py <SwiftStreamingMarkdown checkout dir>", file=sys.stderr)
         return 2
     root = Path(sys.argv[1])
-    target = root / "Sources/MarkdownText/Inline/Markdown+InlineConvertible.swift"
-    if not target.is_file():
-        print(f"patch: target not found: {target}", file=sys.stderr)
+    try:
+        patch_file(
+            root,
+            "Sources/MarkdownText/Inline/Markdown+InlineConvertible.swift",
+            STRONG_V2,
+            [(STRONG_V1, STRONG_V2), (STRONG_ORIGINAL, STRONG_V2)],
+        )
+        patch_file(
+            root,
+            "Sources/MarkdownText/Inline/Markdown+InlineConvertible.swift",
+            EMPHASIS_PATCHED,
+            [(EMPHASIS_FONT_BLOCK, EMPHASIS_PATCHED)],
+        )
+        patch_file(
+            root,
+            "Sources/MarkdownText/UI/Paragraph/UIKit/ParagraphUIView.swift",
+            PARAGRAPH_SELECTABLE_NEW,
+            [(PARAGRAPH_SELECTABLE_OLD, PARAGRAPH_SELECTABLE_NEW)],
+        )
+        patch_file(
+            root,
+            "Sources/MarkdownText/Block/Table+.swift",
+            TABLE_CONVERTER_NEW,
+            [(TABLE_CONVERTER_OLD, TABLE_CONVERTER_NEW)],
+        )
+        table_view = "Sources/MarkdownText/UI/TableView.swift"
+        patch_file(
+            root,
+            table_view,
+            "      Text(headings[colIdx])\n        .lineLimit(nil)",
+            [(
+                "      Text(headings[colIdx])\n        .foregroundStyle(config.tableStyle.headerTextColor)\n        .lineLimit(nil)",
+                "      Text(headings[colIdx])\n        .lineLimit(nil)",
+            )],
+        )
+        patch_file(
+            root,
+            table_view,
+            "        Text(attributedString)\n          .lineLimit(nil)",
+            [(
+                "        Text(attributedString)\n          .foregroundStyle(config.tableStyle.regularTextColor)\n          .lineLimit(nil)",
+                "        Text(attributedString)\n          .lineLimit(nil)",
+            )],
+        )
+        patch_file(
+            root,
+            table_view,
+            "TableLayout(columnCount: headings.count, availableWidth: scrollWidth)",
+            [(
+                "      TableLayout(columnCount: headings.count, columnMaxWidths: self.actualColumnMaxWidths()) {",
+                "      TableLayout(columnCount: headings.count, availableWidth: scrollWidth) {",
+            )],
+        )
+        patch_file(
+            root,
+            table_view,
+            "        .cornerRadius(12)\n    }",
+            [(
+                "        .cornerRadius(12)\n        .onWidthChange { newWidth in\n          scrollWidth = newWidth\n        }\n    }",
+                "        .cornerRadius(12)\n    }",
+            )],
+        )
+        patch_file(
+            root,
+            table_view,
+            "func updateCache(_ cache: inout CacheData, subviews: Subviews)",
+            [(TABLE_LAYOUT_OLD, TABLE_LAYOUT_NEW)],
+        )
+    except RuntimeError as error:
+        print(f"patch: {error}", file=sys.stderr)
         return 1
-    text = target.read_text(encoding="utf-8")
-    if OLD in text:
-        target.chmod(target.stat().st_mode | stat.S_IWUSR)
-        target.write_text(text.replace(OLD, NEW, 1), encoding="utf-8")
-        print(f"patch: boldTextColor applied to all Strong nodes: {target}")
-        return 0
-    if NEW in text:
-        print(f"patch: already applied: {target}")
-        return 0
-    print("patch: expected Markdown.Strong block not found; upstream source changed", file=sys.stderr)
-    return 1
+    return 0
 
 
 if __name__ == "__main__":

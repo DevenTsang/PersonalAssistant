@@ -304,9 +304,46 @@ struct InfographicWebView: UIViewRepresentable {
     var interactive: Bool = false
     var centered: Bool = false
     var aspectRatio: CGFloat = 0.75
+    var onTapOutside: (() -> Void)? = nil
 
-    final class Coordinator {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var loadedHTML: String?
+        var onTapOutside: (() -> Void)?
+        var aspectRatio: CGFloat = 0.75
+        var isInteractive = false
+
+        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            guard isInteractive, let onTapOutside, let scrollView = gesture.view as? UIScrollView else { return }
+            let point = gesture.location(in: scrollView)
+            let bounds = scrollView.bounds
+            let availableW = bounds.width - 32
+            let availableH = bounds.height - 136
+            guard availableW > 0, availableH > 0 else { return }
+            let ratio = max(aspectRatio, 0.01)
+            let width = min(availableW, availableH * ratio)
+            let height = width / ratio
+            let base = CGRect(
+                x: (bounds.width - width) / 2,
+                y: 24 + (availableH - height) / 2,
+                width: width,
+                height: height
+            )
+            let zoom = scrollView.zoomScale
+            let offset = scrollView.contentOffset
+            let displayed = CGRect(
+                x: base.minX * zoom - offset.x,
+                y: base.minY * zoom - offset.y,
+                width: base.width * zoom,
+                height: base.height * zoom
+            )
+            if !displayed.insetBy(dx: -2, dy: -2).contains(point) {
+                onTapOutside()
+            }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -329,12 +366,22 @@ struct InfographicWebView: UIViewRepresentable {
             webView.scrollView.maximumZoomScale = 4
             webView.scrollView.bouncesZoom = true
         }
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delegate = context.coordinator
+        webView.scrollView.addGestureRecognizer(tap)
+        context.coordinator.onTapOutside = onTapOutside
+        context.coordinator.aspectRatio = aspectRatio
+        context.coordinator.isInteractive = interactive
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         webView.isUserInteractionEnabled = interactive
         webView.scrollView.isScrollEnabled = interactive
+        context.coordinator.onTapOutside = onTapOutside
+        context.coordinator.aspectRatio = aspectRatio
+        context.coordinator.isInteractive = interactive
         let html = Self.html(svg: svg, interactive: interactive, centered: centered, aspectRatio: aspectRatio)
         if context.coordinator.loadedHTML != html {
             context.coordinator.loadedHTML = html
@@ -375,36 +422,13 @@ struct InfographicFullScreenView: View {
     var body: some View {
         let ratio = InfographicSVGSize.aspectRatio(for: svg)
         ZStack {
-            InfographicWebView(svg: svg, interactive: true, centered: true, aspectRatio: ratio)
+            InfographicWebView(svg: svg, interactive: true, centered: true, aspectRatio: ratio, onTapOutside: { dismiss() })
                 .ignoresSafeArea()
             VStack {
                 Spacer()
-                Button {
+                FullScreenCloseButton {
                     dismiss()
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.12), Color.white.opacity(0.06)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                        Image(systemName: "xmark")
-                            .font(.system(size: 26, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                    .frame(width: 78, height: 78)
-                    .contentShape(Circle())
-                    .glassEffect(.regular.interactive(), in: Circle())
-                    .overlay(
-                        Circle()
-                            .stroke(Color.white.opacity(0.16), lineWidth: 1)
-                    )
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭")
                 .padding(.bottom, 12)
             }
         }
