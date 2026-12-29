@@ -13,6 +13,7 @@ enum RichMessageParser {
         case prose
         case mermaid
         case infographic
+        case voice
     }
 
     static func parse(_ text: String) -> [RichSegment] {
@@ -21,8 +22,11 @@ enum RichMessageParser {
         var prose: [String] = []
         var mermaid: [String] = []
         var infographic: [String] = []
+        var voiceLines: [String] = []
         var inFence = false
         var fenceKind: FenceKind = .prose
+        var atStart = true
+        var voiceClosed = false
 
         func flushProse() {
             let source = prose.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -51,8 +55,18 @@ enum RichMessageParser {
         for line in text.components(separatedBy: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if !inFence {
+                if atStart && trimmed.isEmpty {
+                    continue
+                }
                 if trimmed.hasPrefix("```") {
                     let language = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces).lowercased()
+                    if atStart && language == "voice" {
+                        inFence = true
+                        fenceKind = .voice
+                        voiceLines.removeAll(keepingCapacity: true)
+                        continue
+                    }
+                    atStart = false
                     if language.hasPrefix("infographic") {
                         flushProse()
                         inFence = true
@@ -69,6 +83,7 @@ enum RichMessageParser {
                         prose.append(line)
                     }
                 } else {
+                    atStart = false
                     prose.append(line)
                 }
             } else if trimmed.hasPrefix("```") {
@@ -79,6 +94,9 @@ enum RichMessageParser {
                     flushMermaid()
                 case .infographic:
                     flushInfographic(complete: true)
+                case .voice:
+                    voiceClosed = true
+                    atStart = false
                 }
                 inFence = false
                 fenceKind = .prose
@@ -90,6 +108,8 @@ enum RichMessageParser {
                     mermaid.append(line)
                 case .infographic:
                     infographic.append(line)
+                case .voice:
+                    voiceLines.append(line)
                 }
             }
         }
@@ -100,11 +120,17 @@ enum RichMessageParser {
                 flushMermaid()
             case .infographic:
                 flushInfographic(complete: false)
-            case .prose:
+            case .prose, .voice:
                 break
             }
         }
         flushProse()
+        if segments.isEmpty, voiceClosed {
+            let voiceText = voiceLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !voiceText.isEmpty {
+                segments.append(.prose(voiceText))
+            }
+        }
         return segments
     }
 }

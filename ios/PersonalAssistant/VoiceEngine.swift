@@ -1087,7 +1087,7 @@ final class VoiceEngine {
         var partialCount = 0
         var finalCount = 0
         var loggedCalls = Set<String>()
-        var segmenter = StreamingSpeechSegmenter()
+        var router = SpeechChannelRouter()
         var streamedRaw = ""
         var speechGen: Int?
 
@@ -1143,12 +1143,11 @@ final class VoiceEngine {
                         revealed = ""
                         inPartial = true
                         streamedRaw = ""
-                        segmenter = StreamingSpeechSegmenter()
                     }
                     revealed += stepText
                     publishText(revealed)
                     streamedRaw += stepText
-                    emitSpeech(segmenter.feed(stepText))
+                    emitSpeech(router.feed(stepText))
                 } else {
                     finalCount += 1
                     finalText = stepText
@@ -1167,10 +1166,9 @@ final class VoiceEngine {
                     }
                     if !finalDelta.isEmpty {
                         streamedRaw += finalDelta
-                        emitSpeech(segmenter.feed(finalDelta))
+                        emitSpeech(router.feed(finalDelta))
                     }
-                    emitSpeech(segmenter.finish())
-                    segmenter = StreamingSpeechSegmenter()
+                    emitSpeech(router.finish())
                     streamedRaw = ""
                 }
             }
@@ -1191,7 +1189,7 @@ final class VoiceEngine {
         guard endState == .thinking || endState == .speaking else { return }
         let answer = (finalText.isEmpty ? revealed : finalText).trimmingCharacters(in: .whitespacesAndNewlines)
         if let gen = speechGen {
-            emitSpeech(segmenter.finish())
+            emitSpeech(router.finish())
             endSpeechStream(gen: gen)
             log.log("LOOP: streaming TTS complete feed len=\(answer.count)")
             return
@@ -1201,8 +1199,8 @@ final class VoiceEngine {
             resumeListeningOrStandby(reason: "empty reply")
             return
         }
-        var fallbackSegmenter = StreamingSpeechSegmenter()
-        let chunks = fallbackSegmenter.feed(answer) + fallbackSegmenter.finish()
+        var fallbackRouter = SpeechChannelRouter()
+        let chunks = fallbackRouter.feed(answer) + fallbackRouter.finish()
         guard !chunks.isEmpty else {
             log.log("TTS: no speakable text after sanitize")
             resumeListeningOrStandby(reason: "empty TTS")
@@ -1427,12 +1425,17 @@ final class VoiceEngine {
 
 private struct StreamingSpeechSegmenter {
     private enum LineMode: Equatable { case unknown, normal }
+    private let fencesEnabled: Bool
     private var inFence = false
     private var lineRaw = ""
     private var lineMode: LineMode = .unknown
     private var dropLine = false
     private var sentence = ""
     private var firstChunk = true
+
+    init(fencesEnabled: Bool = true) {
+        self.fencesEnabled = fencesEnabled
+    }
 
     private static let strong: Set<Character> = ["。", "！", "？", "；"]
     private static let weak: Set<Character> = ["，", "、"]
@@ -1479,6 +1482,10 @@ private struct StreamingSpeechSegmenter {
 
     private mutating func classifyLineIfNeeded() {
         guard lineMode == .unknown else { return }
+        if !fencesEnabled {
+            lineMode = .normal
+            return
+        }
         let trimmed = lineRaw.drop(while: { $0 == " " || $0 == "\t" })
         guard let first = trimmed.first else { return }
         if first == "`" || first == "~" {
@@ -1500,7 +1507,7 @@ private struct StreamingSpeechSegmenter {
 
     private mutating func finishLine(_ out: inout [String]) {
         let trimmed = lineRaw.trimmingCharacters(in: .whitespaces)
-        let isFence = trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~")
+        let isFence = fencesEnabled && (trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~"))
         if isFence {
             inFence.toggle()
             sentence = ""
@@ -1535,5 +1542,141 @@ private struct StreamingSpeechSegmenter {
         while l.hasPrefix("#") { l.removeFirst() }
         if l.hasPrefix("- ") || l.hasPrefix("* ") { l.removeFirst(2) }
         return l.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+private struct SpeechChannelRouter {
+    private enum Mode { case detecting, fallback, voice, display }
+    private var mode: Mode = .detecting
+    private var pendingPrefix = ""
+    private var displaySeg = StreamingSpeechSegmenter(fencesEnabled: true)
+    private var voiceSeg = StreamingSpeechSegmenter(fencesEnabled: false)
+    private var voiceAtLineStart = true
+    private var voiceFenceCandidate = ""
+
+    mutating func feed(_ delta: String) -> [String] {
+        switch mode {
+        case .display:
+            return []
+        case .fallback:
+            return displaySeg.feed(delta)
+        case .voice:
+            var out: [String] = []
+            feedVoice(delta, into: &out)
+            return out
+        case .detecting:
+            pendingPrefix += delta
+            return resolveDetecting()
+        }
+    }
+
+    mutating func finish() -> [String] {
+        switch mode {
+        case .display:
+            return []
+        case .fallback:
+            return displaySeg.finish()
+        case .voice:
+            var out: [String] = []
+            if !voiceFenceCandidate.isEmpty {
+                if !isClosingFence(voiceFenceCandidate) {
+                    out.append(contentsOf: voiceSeg.feed(voiceFenceCandidate))
+                }
+                voiceFenceCandidate = ""
+            }
+            out.append(contentsOf: voiceSeg.finish())
+            return out
+        case .detecting:
+            let first = switchToFallback()
+            let second = displaySeg.finish()
+            return first + second
+        }
+    }
+
+    private mutating func switchToFallback() -> [String] {
+        let raw = pendingPrefix
+        pendingPrefix = ""
+        mode = .fallback
+        return displaySeg.feed(raw)
+    }
+
+    private mutating func resolveDetecting() -> [String] {
+        let leading = pendingPrefix.drop(while: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" })
+        guard let first = leading.first else { return [] }
+        if first != "`" {
+            return switchToFallback()
+        }
+        if leading.count < 3 {
+            if leading.allSatisfy({ $0 == "`" }) { return [] }
+            return switchToFallback()
+        }
+        let prefix3 = String(leading.prefix(3))
+        if prefix3 != "```" {
+            return switchToFallback()
+        }
+        let rest = leading.dropFirst(3)
+        if let nl = rest.firstIndex(where: { $0 == "\n" || $0 == "\r" }) {
+            let lineRest = rest[..<nl].trimmingCharacters(in: .whitespaces)
+            let afterNl = rest[rest.index(after: nl)...].drop(while: { $0 == "\n" || $0 == "\r" })
+            if lineRest.lowercased() == "voice" {
+                mode = .voice
+                pendingPrefix = ""
+                voiceAtLineStart = true
+                voiceFenceCandidate = ""
+                var out: [String] = []
+                let remainder = String(afterNl)
+                if !remainder.isEmpty {
+                    feedVoice(remainder, into: &out)
+                }
+                return out
+            }
+            return switchToFallback()
+        }
+        let candidate = rest.trimmingCharacters(in: .whitespaces)
+        if candidate.isEmpty {
+            return []
+        }
+        let lower = candidate.lowercased()
+        if "voice".hasPrefix(lower) || lower == "voice" {
+            return []
+        }
+        return switchToFallback()
+    }
+
+    private mutating func feedVoice(_ text: String, into out: inout [String]) {
+        for ch in text {
+            if mode == .display { return }
+            if voiceAtLineStart {
+                if ch == " " || ch == "\t" || ch == "\r" || ch == "`" {
+                    voiceFenceCandidate.append(ch)
+                    continue
+                }
+                if ch == "\n" {
+                    if isClosingFence(voiceFenceCandidate) {
+                        mode = .display
+                        voiceFenceCandidate = ""
+                        return
+                    }
+                    let buffered = voiceFenceCandidate + "\n"
+                    voiceFenceCandidate = ""
+                    out.append(contentsOf: voiceSeg.feed(buffered))
+                    continue
+                }
+                let buffered = voiceFenceCandidate + String(ch)
+                voiceFenceCandidate = ""
+                voiceAtLineStart = false
+                out.append(contentsOf: voiceSeg.feed(buffered))
+            } else if ch == "\n" {
+                voiceAtLineStart = true
+                out.append(contentsOf: voiceSeg.feed("\n"))
+            } else {
+                out.append(contentsOf: voiceSeg.feed(String(ch)))
+            }
+        }
+    }
+
+    private func isClosingFence(_ candidate: String) -> Bool {
+        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("```")
     }
 }
