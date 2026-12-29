@@ -185,7 +185,7 @@ TABLE_LAYOUT_V1 = """struct TableLayout: Layout {
 """
 
 
-TABLE_LAYOUT_V2 = """struct TableLayout: Layout {
+TABLE_LAYOUT_V3 = """struct TableLayout: Layout {
   struct CacheData {
     let columnWidths: [CGFloat]
     let rowHeights: [CGFloat]
@@ -195,8 +195,8 @@ TABLE_LAYOUT_V2 = """struct TableLayout: Layout {
   let availableWidth: CGFloat
 
   private let defaultRowHeight: CGFloat = 44
-  private let minColumnWidth: CGFloat = 96
-  private let maxColumnWidth: CGFloat = 300
+  private let minColumnFloor: CGFloat = 48
+  private let maxColumnFloor: CGFloat = 80
 
   func makeCache(subviews: Subviews) -> CacheData {
     buildCache(subviews: subviews, width: availableWidth)
@@ -223,28 +223,14 @@ TABLE_LAYOUT_V2 = """struct TableLayout: Layout {
     for row in 0..<rowCount {
       for col in 0..<columnCount {
         let size = subviews[row * columnCount + col].sizeThatFits(.unspecified)
-        intrinsic[col] = max(intrinsic[col], size.width.isFinite ? size.width : minColumnWidth)
+        intrinsic[col] = max(intrinsic[col], size.width.isFinite ? size.width : minColumnFloor)
       }
     }
 
     let viewport = max(width, 0)
-    let columnWidths: [CGFloat]
-    if columnCount <= 2 {
-      columnWidths = fitLinearly(intrinsic: intrinsic, targetWidth: max(viewport, minColumnWidth * CGFloat(columnCount)))
-    } else {
-      let desired = intrinsic.map { min(max($0, minColumnWidth), maxColumnWidth) }
-      let totalDesired = desired.reduce(0, +)
-      if viewport <= 0 {
-        columnWidths = desired
-      } else if totalDesired <= viewport {
-        columnWidths = fitLinearly(intrinsic: intrinsic, targetWidth: viewport)
-      } else if totalDesired <= viewport * 1.15 {
-        let ratio = viewport / totalDesired
-        columnWidths = desired.map { $0 * ratio }
-      } else {
-        columnWidths = desired
-      }
-    }
+    let columnWidths = viewport > 0
+      ? fitProportional(intrinsic: intrinsic, targetWidth: viewport)
+      : intrinsic.map { $0 > 0 ? $0 : minColumnFloor }
 
     var rowHeights = Array(repeating: CGFloat(0), count: rowCount)
     for row in 0..<rowCount {
@@ -260,48 +246,58 @@ TABLE_LAYOUT_V2 = """struct TableLayout: Layout {
     return CacheData(columnWidths: columnWidths, rowHeights: rowHeights)
   }
 
-  private func fitLinearly(intrinsic: [CGFloat], targetWidth: CGFloat) -> [CGFloat] {
+  private func fitProportional(intrinsic: [CGFloat], targetWidth: CGFloat) -> [CGFloat] {
     let count = intrinsic.count
     guard count > 0 else { return [] }
-    let target = max(targetWidth, minColumnWidth * CGFloat(count))
-    let total = intrinsic.reduce(0, +)
-    if total <= target {
-      let extra = target - total
-      if total > 0 {
-        return intrinsic.map { $0 + extra * ($0 / total) }
-      }
-      return Array(repeating: target / CGFloat(count), count: count)
+    let target = max(targetWidth, 1)
+    let weights = intrinsic.map { max($0, 1) }
+    let weightSum = weights.reduce(0, +)
+    let floors = weights.map { min(max($0, minColumnFloor), maxColumnFloor) }
+    let floorSum = floors.reduce(0, +)
+    if floorSum > target {
+      let ratio = target / floorSum
+      return floors.map { $0 * ratio }
     }
-    var widths = Array(repeating: CGFloat(0), count: count)
-    var remainingIndices = Array(0..<count)
-    var remaining = target
-    while !remainingIndices.isEmpty {
-      let totalRemainingIntrinsic = remainingIndices.reduce(CGFloat(0)) { $0 + intrinsic[$1] }
-      for idx in remainingIndices {
-        let share = totalRemainingIntrinsic > 0
-          ? remaining * (intrinsic[idx] / totalRemainingIntrinsic)
-          : remaining / CGFloat(remainingIndices.count)
-        widths[idx] = max(share, minColumnWidth)
+    var widths = weights.map { target * ($0 / weightSum) }
+    var deficit: CGFloat = 0
+    for idx in 0..<count where widths[idx] < floors[idx] {
+      deficit += floors[idx] - widths[idx]
+      widths[idx] = floors[idx]
+    }
+    if deficit > 0 {
+      let surpluses = (0..<count).map { max(widths[$0] - floors[$0], 0) }
+      let totalSurplus = surpluses.reduce(0, +)
+      if totalSurplus > 0 {
+        let take = min(deficit, totalSurplus)
+        for idx in 0..<count {
+          widths[idx] -= take * (surpluses[idx] / totalSurplus)
+        }
       }
-      let used = widths.reduce(0, +)
-      if used <= target + 0.5 {
-        break
-      }
-      let nextIndices = remainingIndices.filter { widths[$0] > minColumnWidth + 0.5 }
-      if nextIndices.count == remainingIndices.count {
-        widths = widths.map { $0 * target / max(used, 1) }
-        break
-      }
-      let fixed = remainingIndices.filter { !nextIndices.contains($0) }
-      for idx in fixed {
-        widths[idx] = minColumnWidth
-      }
-      remaining = max(0, target - CGFloat(fixed.count) * minColumnWidth)
-      remainingIndices = nextIndices
     }
     let sum = widths.reduce(0, +)
-    if sum > 0, abs(sum - target) > 0.5, let last = widths.indices.last {
-      widths[last] = max(0, widths[last] + (target - sum))
+    let diff = target - sum
+    if abs(diff) > 0.5 {
+      if diff > 0 {
+        let eligible = (0..<count).filter { widths[$0] > 0 }
+        let eligibleWeight = eligible.reduce(CGFloat(0)) { $0 + weights[$1] }
+        if eligibleWeight > 0 {
+          for idx in eligible {
+            widths[idx] += diff * (weights[idx] / eligibleWeight)
+          }
+        }
+      } else {
+        let reducible = (0..<count).filter { widths[$0] > floors[$0] + 0.5 }
+        let slack = reducible.reduce(CGFloat(0)) { $0 + (widths[$1] - floors[$1]) }
+        if slack > 0 {
+          for idx in reducible {
+            widths[idx] += diff * ((widths[idx] - floors[idx]) / slack)
+          }
+        }
+      }
+    }
+    let finalSum = widths.reduce(0, +)
+    if finalSum > 0, abs(finalSum - target) > 0.5, let last = widths.indices.last {
+      widths[last] = max(1, widths[last] + (target - finalSum))
     }
     return widths
   }
@@ -347,8 +343,8 @@ def main() -> int:
         patch_file(
             root,
             "Sources/MarkdownText/UI/Paragraph/UIKit/ParagraphUIView.swift",
-            PARAGRAPH_SELECTABLE_NEW,
-            [(PARAGRAPH_SELECTABLE_OLD, PARAGRAPH_SELECTABLE_NEW)],
+            PARAGRAPH_SELECTABLE_OLD,
+            [(PARAGRAPH_SELECTABLE_NEW, PARAGRAPH_SELECTABLE_OLD)],
         )
         patch_file(
             root,
@@ -415,6 +411,16 @@ def main() -> int:
         patch_file(
             root,
             table_view,
+            ".padding(.vertical, 10).padding(.horizontal, 8)",
+            [(
+                ".padding(12)",
+                ".padding(.vertical, 10).padding(.horizontal, 8)",
+            )],
+            replace_all=True,
+        )
+        patch_file(
+            root,
+            table_view,
             "TableLayout(columnCount: headings.count, availableWidth: scrollWidth)",
             [(
                 "      TableLayout(columnCount: headings.count, columnMaxWidths: self.actualColumnMaxWidths()) {",
@@ -433,8 +439,8 @@ def main() -> int:
         patch_file(
             root,
             table_view,
-            "private let maxColumnWidth: CGFloat = 300",
-            [(TABLE_LAYOUT_V1, TABLE_LAYOUT_V2), (TABLE_LAYOUT_OLD, TABLE_LAYOUT_V2)],
+            "private let maxColumnFloor: CGFloat = 80",
+            [(TABLE_LAYOUT_OLD, TABLE_LAYOUT_V3)],
         )
     except RuntimeError as error:
         print(f"patch: {error}", file=sys.stderr)
