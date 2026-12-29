@@ -1340,14 +1340,18 @@ final class VoiceEngine {
 
     // ttsQueue-only: builds a configured utterance (cached voice, tuned prosody, no boundary delays).
     private func makeUtterance(_ text: String) -> AVSpeechUtterance {
-        let voice = cachedZhVoice ?? bestZhVoice() ?? AVSpeechSynthesisVoice(language: "zh-CN")
-        if cachedZhVoice == nil { cachedZhVoice = voice }
-        if !voiceLogged {
-            voiceLogged = true
-            log.log("TTS: voice=\(voice.identifier) quality=\(voice.quality.rawValue) rate=\(ttsRate) pitch=\(ttsPitch)")
-        }
         let u = AVSpeechUtterance(string: text)
-        u.voice = voice
+        if let voice = cachedZhVoice ?? bestZhVoice() ?? AVSpeechSynthesisVoice(language: "zh-CN") {
+            if cachedZhVoice == nil { cachedZhVoice = voice }
+            if !voiceLogged {
+                voiceLogged = true
+                log.log("TTS: voice=\(voice.identifier) quality=\(voice.quality.rawValue) rate=\(ttsRate) pitch=\(ttsPitch)")
+            }
+            u.voice = voice
+        } else if !voiceLogged {
+            voiceLogged = true
+            log.log("TTS: no zh voice available")
+        }
         u.rate = ttsRate
         u.pitchMultiplier = ttsPitch
         u.volume = 1.0
