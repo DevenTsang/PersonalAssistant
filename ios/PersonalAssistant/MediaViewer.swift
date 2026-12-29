@@ -58,6 +58,8 @@ struct MermaidFullScreenView: View {
 
     var body: some View {
         ZStack {
+            Color(red: 0.055, green: 0.075, blue: 0.11)
+                .ignoresSafeArea()
             if let image {
                 ZoomableImageViewer(image: image) {
                     dismiss()

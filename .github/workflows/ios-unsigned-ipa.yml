@@ -53,8 +53,7 @@ jobs:
             ios/SourcePackages
             ios/build/DerivedData
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-${{ hashFiles('ios/project.yml') }}-${{ matrix.runner }}
-          restore-keys: spm-${{ hashFiles('ios/project.yml') }}
+          key: spm-${{ hashFiles('ios/project.yml', 'scripts/patch_swiftstreamingmarkdown.py') }}-${{ matrix.runner }}
 
       - name: Fetch on-device models
         run: bash scripts/fetch_models.sh

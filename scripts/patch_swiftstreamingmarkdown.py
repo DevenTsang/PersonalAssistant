@@ -254,6 +254,24 @@ def main() -> int:
         patch_file(
             root,
             table_view,
+            "try? AttributedString($0, including: \\.uiKit)",
+            [(
+                "    self.headings = headings.map { AttributedString($0) }",
+                "    self.headings = headings.map { (try? AttributedString($0, including: \\.uiKit)) ?? AttributedString() }",
+            )],
+        )
+        patch_file(
+            root,
+            table_view,
+            "try? AttributedString(content, including: \\.uiKit)",
+            [(
+                "          return .text(string: AttributedString(content))",
+                "          return .text(string: (try? AttributedString(content, including: \\.uiKit)) ?? AttributedString())",
+            )],
+        )
+        patch_file(
+            root,
+            table_view,
             "TableLayout(columnCount: headings.count, availableWidth: scrollWidth)",
             [(
                 "      TableLayout(columnCount: headings.count, columnMaxWidths: self.actualColumnMaxWidths()) {",

@@ -20,6 +20,8 @@ final class VoiceEngine {
     private let log: AppLog
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
+    private let playbackEngine = AVAudioEngine()
+    private let playbackPlayer = AVAudioPlayerNode()
     private let synth = AVSpeechSynthesizer()
     private let targetFormat = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
     // 22050 mono float32: mixer handles 22050->hardware(48k) continuously; per-buffer resampling caused clicks/noise.
@@ -57,6 +59,7 @@ final class VoiceEngine {
     private var routeChangeObserver: NSObjectProtocol?
     private var mediaResetObserver: NSObjectProtocol?
     private var playerAttached = false
+    private var playbackPlayerAttached = false
     private var tapInstalled = false
     private var restarting = false
     private var restartAttempts = 0
@@ -303,7 +306,7 @@ final class VoiceEngine {
     }
 
     private func startPlaybackOnlySession() -> Bool {
-        if isPlaybackOnly(), engine.isRunning {
+        if isPlaybackOnly(), playbackEngine.isRunning {
             return true
         }
         let session = AVAudioSession.sharedInstance()
@@ -314,29 +317,31 @@ final class VoiceEngine {
             log.log("REPLAY: playback session error \(error.localizedDescription)")
             return false
         }
-        if !playerAttached {
-            engine.attach(player)
-            playerAttached = true
+        if !playbackPlayerAttached {
+            playbackEngine.attach(playbackPlayer)
+            playbackEngine.connect(playbackPlayer, to: playbackEngine.mainMixerNode, format: playbackFormat)
+            playbackPlayerAttached = true
         }
-        engine.disconnectNodeOutput(player)
-        engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
-        engine.prepare()
+        playbackEngine.prepare()
         do {
-            try engine.start()
+            try playbackEngine.start()
         } catch {
             log.log("REPLAY: playback engine start error \(error.localizedDescription)")
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             return false
         }
         setAudioSuspended(false)
+        log.log("REPLAY: playback-only engine started running=\(playbackEngine.isRunning)")
         return true
     }
 
     private func stopPlaybackOnlySession() {
-        if engine.isRunning {
-            engine.stop()
+        if playbackEngine.isRunning {
+            playbackEngine.stop()
         }
-        player.stop()
+        if playbackPlayerAttached {
+            playbackPlayer.stop()
+        }
         setPlaybackOnly(false)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         log.log("REPLAY: playback-only session stopped")
@@ -1482,11 +1487,14 @@ final class VoiceEngine {
             log.log("TTS: convert failed fmt=\(pcm.format.sampleRate)Hz fmt=\(pcm.format.commonFormat.rawValue) interleaved=\(pcm.format.isInterleaved)")
             return
         }
-        if engine.isRunning {
-            player.play()
+        let playbackOnly = isPlaybackOnly()
+        let node = playbackOnly ? playbackPlayer : player
+        let isEngineRunning = playbackOnly ? playbackEngine.isRunning : engine.isRunning
+        if isEngineRunning {
+            node.play()
         }
         ttsOutstanding += 1
-        player.scheduleBuffer(out, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        node.scheduleBuffer(out, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
             guard let self else { return }
             self.ttsQueue.async { self.onBufferPlayed(gen: gen) }
         }
@@ -1529,6 +1537,9 @@ final class VoiceEngine {
             if active {
                 _ = self.synth.stopSpeaking(at: .immediate)
                 self.player.stop()
+                if self.playbackPlayerAttached {
+                    self.playbackPlayer.stop()
+                }
             }
         }
     }
