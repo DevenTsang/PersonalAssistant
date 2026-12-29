@@ -7,6 +7,13 @@ STRONG_ORIGINAL = """    if self.parent is Paragraph && self.indexInParent == 0 
       newContainer[.foregroundColor] = MDColor(config.inlineStyle.boldTextColor)
     }
 """
+# Output of the old buggy script: STRONG_V1 (4-space indent) matched as a substring of the
+# 6-space-indented line inside the if-block, leaving the condition in place.
+STRONG_BROKEN = """    if self.parent is Paragraph && self.indexInParent == 0 && self.parent?.parent is ListItem && parent?.indexInParent == 0 {
+      newContainer[.foregroundColor] = MDColor(config.inlineStyle.boldTextColor)
+    newContainer[.backgroundColor] = MDColor(config.inlineStyle.boldTextColor).withAlphaComponent(0.20)
+    }
+"""
 STRONG_V1 = """    newContainer[.foregroundColor] = MDColor(config.inlineStyle.boldTextColor)
 """
 STRONG_V2 = """    newContainer[.foregroundColor] = MDColor(config.inlineStyle.boldTextColor)
@@ -316,10 +323,37 @@ def patch_file(root: Path, rel: str, marker: str, candidates: list[tuple[str, st
         if old in text:
             target.chmod(target.stat().st_mode | stat.S_IWUSR)
             updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
-            target.write_text(updated, encoding="utf-8")
+            target.write_text(updated, encoding="utf-8", newline="\n")
             print(f"patch: applied: {rel}")
             return
     raise RuntimeError(f"expected source block not found in {rel}; upstream source changed")
+
+
+def patch_strong(root: Path) -> None:
+    rel = "Sources/MarkdownText/Inline/Markdown+InlineConvertible.swift"
+    target = root / rel
+    if not target.is_file():
+        raise RuntimeError(f"target not found: {target}")
+    text = target.read_text(encoding="utf-8")
+    updated = text
+    if STRONG_BROKEN in text:
+        updated = text.replace(STRONG_BROKEN, STRONG_V2, 1)
+        print(f"patch: fixed broken: {rel}")
+    elif STRONG_ORIGINAL in text:
+        updated = text.replace(STRONG_ORIGINAL, STRONG_V2, 1)
+        print(f"patch: applied: {rel}")
+    elif STRONG_V2 in text:
+        print(f"patch: already applied: {rel}")
+    elif STRONG_V1 in text:
+        updated = text.replace(STRONG_V1, STRONG_V2, 1)
+        print(f"patch: applied: {rel}")
+    else:
+        raise RuntimeError(f"expected Strong block not found in {rel}; upstream source changed")
+    if updated != text:
+        target.chmod(target.stat().st_mode | stat.S_IWUSR)
+        target.write_text(updated, encoding="utf-8", newline="\n")
+    if "if self.parent is Paragraph" in updated:
+        raise RuntimeError(f"Strong patch verification failed in {rel}: conditional block still present")
 
 
 def main() -> int:
@@ -328,12 +362,7 @@ def main() -> int:
         return 2
     root = Path(sys.argv[1])
     try:
-        patch_file(
-            root,
-            "Sources/MarkdownText/Inline/Markdown+InlineConvertible.swift",
-            STRONG_V2,
-            [(STRONG_V1, STRONG_V2), (STRONG_ORIGINAL, STRONG_V2)],
-        )
+        patch_strong(root)
         patch_file(
             root,
             "Sources/MarkdownText/Inline/Markdown+InlineConvertible.swift",
