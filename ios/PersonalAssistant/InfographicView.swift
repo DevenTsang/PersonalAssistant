@@ -302,6 +302,7 @@ struct InfographicSegmentView: View {
 struct InfographicWebView: UIViewRepresentable {
     let svg: String
     var interactive: Bool = false
+    var centered: Bool = false
 
     final class Coordinator {
         var loadedHTML: String?
@@ -333,20 +334,25 @@ struct InfographicWebView: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         webView.isUserInteractionEnabled = interactive
         webView.scrollView.isScrollEnabled = interactive
-        let html = Self.html(svg: svg, interactive: interactive)
+        let html = Self.html(svg: svg, interactive: interactive, centered: centered)
         if context.coordinator.loadedHTML != html {
             context.coordinator.loadedHTML = html
             webView.loadHTMLString(html, baseURL: nil)
         }
     }
 
-    static func html(svg: String, interactive: Bool) -> String {
+    static func html(svg: String, interactive: Bool, centered: Bool = false) -> String {
         let viewport = interactive
             ? "width=device-width, initial-scale=1, maximum-scale=4, user-scalable=yes"
             : "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"
-        let css = interactive
-            ? "html,body{margin:0;padding:0;background:transparent;overflow:auto;}svg{display:block;width:100%;height:auto;max-width:100%;}"
-            : "html,body{margin:0;padding:0;background:transparent;overflow:hidden;}svg{display:block;width:100%;height:auto;max-width:100%;}"
+        let css: String
+        if interactive && centered {
+            css = "html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;}body{display:flex;align-items:center;justify-content:center;padding:24px 16px 112px;box-sizing:border-box;}svg{display:block;width:100%;height:100%;filter:drop-shadow(0 12px 32px rgba(0,0,0,.45));}"
+        } else if interactive {
+            css = "html,body{margin:0;padding:0;background:transparent;overflow:auto;}svg{display:block;width:100%;height:auto;max-width:100%;}"
+        } else {
+            css = "html,body{margin:0;padding:0;background:transparent;overflow:hidden;}svg{display:block;width:100%;height:auto;max-width:100%;}"
+        }
         return """
         <!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="\(viewport)">
@@ -361,57 +367,39 @@ struct InfographicFullScreenView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        GeometryReader { geo in
-            let ratio = InfographicSVGSize.aspectRatio(for: svg)
-            let horizontalMargin: CGFloat = 16
-            let maxW = max(120, geo.size.width - horizontalMargin * 2)
-            let maxH = max(120, geo.size.height - geo.safeAreaInsets.top - geo.safeAreaInsets.bottom - 126)
-            let fitW = min(maxW, maxH * ratio)
-            let fitH = fitW / max(ratio, 0.01)
-            ZStack {
-                Color.black.opacity(0.55).ignoresSafeArea()
-                InfographicWebView(svg: svg, interactive: true)
-                    .frame(width: fitW, height: fitH)
-                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .background(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .fill(Color.white.opacity(0.04))
-                    )
-                    .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
-                    .position(
-                        x: geo.size.width / 2,
-                        y: geo.safeAreaInsets.top + maxH / 2 + 8
-                    )
-                VStack {
-                    Spacer()
-                    Button {
-                        dismiss()
-                    } label: {
-                        ZStack {
-                            Circle()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [Color.white.opacity(0.12), Color.white.opacity(0.06)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            InfographicWebView(svg: svg, interactive: true, centered: true)
+                .ignoresSafeArea()
+            VStack {
+                Spacer()
+                Button {
+                    dismiss()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.12), Color.white.opacity(0.06)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
                                 )
-                            Image(systemName: "xmark")
-                                .font(.system(size: 26, weight: .bold))
-                                .foregroundStyle(.white)
-                        }
-                        .frame(width: 78, height: 78)
-                        .contentShape(Circle())
-                        .glassEffect(.regular.interactive(), in: Circle())
-                        .overlay(
-                            Circle()
-                                .stroke(Color.white.opacity(0.16), lineWidth: 1)
-                        )
+                            )
+                        Image(systemName: "xmark")
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundStyle(.white)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("关闭")
-                    .padding(.bottom, 12)
+                    .frame(width: 78, height: 78)
+                    .contentShape(Circle())
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .overlay(
+                        Circle()
+                            .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                    )
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭")
+                .padding(.bottom, 12)
             }
         }
         .preferredColorScheme(.dark)
