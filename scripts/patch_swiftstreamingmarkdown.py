@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import stat
 import sys
 from pathlib import Path
 
@@ -21,6 +22,7 @@ def main() -> int:
         return 1
     text = target.read_text(encoding="utf-8")
     if OLD in text:
+        target.chmod(target.stat().st_mode | stat.S_IWUSR)
         target.write_text(text.replace(OLD, NEW, 1), encoding="utf-8")
         print(f"patch: boldTextColor applied to all Strong nodes: {target}")
         return 0
