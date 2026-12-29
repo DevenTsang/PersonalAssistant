@@ -245,6 +245,34 @@ final class VoiceEngine {
         setSessionId(sid)
     }
 
+    @discardableResult
+    func replaySpeech(from markdown: String) -> Bool {
+        guard isRunning(), !isAudioSuspended() else {
+            log.log("REPLAY: engine not running or suspended")
+            return false
+        }
+        let st = getState()
+        guard st == .listening || st == .idle || st == .thinking || st == .speaking else {
+            log.log("REPLAY: blocked state=\(st.rawValue)")
+            return false
+        }
+        var router = SpeechChannelRouter()
+        let chunks = router.feed(markdown) + router.finish()
+        guard !chunks.isEmpty else {
+            log.log("REPLAY: no speakable text")
+            return false
+        }
+        cancelChat()
+        stopSpeech()
+        let gen = beginStreamingSpeech(first: chunks[0])
+        for chunk in chunks.dropFirst() {
+            appendSpeechChunk(chunk, gen: gen)
+        }
+        endSpeechStream(gen: gen)
+        log.log("REPLAY: start chunks=\(chunks.count)")
+        return true
+    }
+
     private func resumeAudio(reason: String) {
         guard isRunning() else { return }
         log.log("LOOP: resume/reinit audio (\(reason)) state=\(getState().rawValue)")

@@ -302,6 +302,20 @@ final class AppCoordinator: ObservableObject {
         Task { await startVoiceIfReady() }
     }
 
+    func replaySpeech(for turn: ChatTurn) {
+        guard turn.role == .assistant else { return }
+        guard voiceRunning, !isEnrolling else {
+            notice = "语音未运行，请轻点底部按钮开启"
+            log.log("APP: replay skipped voiceRunning=\(voiceRunning) isEnrolling=\(isEnrolling)")
+            return
+        }
+        if engine.replaySpeech(from: turn.text) {
+            log.log("APP: replay started")
+        } else {
+            log.log("APP: replay not started")
+        }
+    }
+
     func enrollOwner() async {
         guard !isEnrolling else { return }
         isEnrolling = true

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import SwiftStreamingMarkdown
 import MermaidRender
 
@@ -135,8 +136,63 @@ enum RichMessageParser {
     }
 }
 
+enum RichMarkdownTheme {
+    static let config: MarkdownRenderConfig = {
+        let base = MarkdownRenderConfig.default
+        let paragraph = MarkdownRenderConfig.MarkdownTextStyle(
+            textFonts: base.paragraphStyle.textFonts,
+            textColor: MateTheme.textBody
+        )
+        let orderedList = MarkdownRenderConfig.MarkdownTextStyle(
+            textFonts: base.orderedListStyle.textFonts,
+            textColor: MateTheme.textList
+        )
+        let quote = MarkdownRenderConfig.MarkdownTextStyle(
+            textFonts: base.blockQuoteStyle.textFonts,
+            textColor: MateTheme.textSecondary
+        )
+        let heading = MarkdownRenderConfig.MarkdownHeadingTextStyle(
+            h1Font: base.headingStyle.h1Font,
+            h2Font: base.headingStyle.h2Font,
+            h3Font: base.headingStyle.h3Font,
+            h4Font: base.headingStyle.h4Font,
+            h5Font: base.headingStyle.h5Font,
+            h6Font: base.headingStyle.h6Font,
+            textColor: MateTheme.textHeading
+        )
+        let table = MarkdownRenderConfig.MarkdownTableTextStyle(
+            textFonts: base.tableStyle.textFonts,
+            headerTextColor: MateTheme.textHeading,
+            regularTextColor: MateTheme.textBody,
+            headerBackgroundColor: MateTheme.tableHeaderFill,
+            borderColor: MateTheme.tableBorder,
+            actionButtonColor: MateTheme.linkText
+        )
+        let inline = MarkdownRenderConfig.MarkdownInlineTextStyle(
+            boldTextColor: MateTheme.textEmphasis,
+            linkTextFont: base.inlineStyle.linkTextFont,
+            linkTextColor: MateTheme.linkText,
+            linkUnderlineStyle: .single,
+            codeTextFont: base.inlineStyle.codeTextFont,
+            codeTextColor: MateTheme.inlineCodeText,
+            codeBackgroundColor: MateTheme.inlineCodeBackground,
+            codeUnderlineColor: .clear
+        )
+        return base
+            .withShouldAnimateText(value: false)
+            .withParagraphStyle(value: paragraph)
+            .withHeadingStyle(value: heading)
+            .withOrderedListStyle(value: orderedList)
+            .withBlockQuoteStyle(value: quote)
+            .withTableStyle(value: table)
+            .withInlineStyle(value: inline)
+            .withThematicBreakColor(value: MateTheme.ruleColor)
+    }()
+}
+
 struct RichMessageView: View {
     let text: String
+    var onReplay: (() -> Void)? = nil
 
     private var segments: [RichSegment] {
         RichMessageParser.parse(text)
@@ -147,8 +203,7 @@ struct RichMessageView: View {
             ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                 switch segment {
                 case .prose(let source):
-                    MarkdownView(text: source, config: .default, listener: nil)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    proseView(source)
                 case .mermaid(let source):
                     MermaidView(source, spacing: .compact)
                         .frame(maxWidth: .infinity)
@@ -156,6 +211,21 @@ struct RichMessageView: View {
                     InfographicSegmentView(dsl: source, isComplete: complete)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func proseView(_ source: String) -> some View {
+        let markdown = MarkdownView(text: source, config: RichMarkdownTheme.config, listener: nil)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        if let onReplay {
+            markdown
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    onReplay()
+                }
+        } else {
+            markdown
         }
     }
 }

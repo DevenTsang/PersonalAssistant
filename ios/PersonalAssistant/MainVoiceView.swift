@@ -132,7 +132,7 @@ struct MainVoiceView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     ForEach(app.turns) { turn in
-                        TurnRow(turn: turn)
+                        TurnRow(turn: turn, onReplay: turn.role == .assistant ? { app.replaySpeech(for: turn) } : nil)
                     }
                     LiveTranscriptRow(live: app.live)
                     Color.clear.frame(height: 116).id("bottom")
@@ -240,6 +240,7 @@ private struct LiveTranscriptRow: View {
 
 private struct TurnRow: View {
     let turn: ChatTurn
+    var onReplay: (() -> Void)? = nil
 
     var body: some View {
         if turn.role == .user {
@@ -262,7 +263,7 @@ private struct TurnRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         } else {
-            RichMessageView(text: turn.text)
+            RichMessageView(text: turn.text, onReplay: onReplay)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
         }
@@ -280,7 +281,7 @@ private struct FloatingVoiceButton: View {
 
     private var buttonColors: [Color] {
         if active {
-            return [MateTheme.accentDeep.opacity(0.78), MateTheme.tealDeep.opacity(0.82)]
+            return [MateTheme.listeningGreen.opacity(0.86), MateTheme.listeningGreenDeep.opacity(0.90)]
         }
         return [Color.white.opacity(0.12), Color.white.opacity(0.06)]
     }
@@ -288,7 +289,7 @@ private struct FloatingVoiceButton: View {
     var body: some View {
         ZStack {
             Circle()
-                .fill(MateTheme.accent.opacity(active ? 0.30 : 0))
+                .fill(MateTheme.listeningGlow.opacity(active ? 0.32 : 0))
                 .frame(width: 96, height: 96)
                 .blur(radius: 18)
                 .allowsHitTesting(false)
@@ -310,7 +311,7 @@ private struct FloatingVoiceButton: View {
             .overlay(
                 Circle()
                     .stroke(
-                        active ? MateTheme.accent.opacity(0.88) : Color.white.opacity(0.16),
+                        active ? MateTheme.listeningGreenLight.opacity(0.90) : Color.white.opacity(0.16),
                         lineWidth: 1
                     )
             )
