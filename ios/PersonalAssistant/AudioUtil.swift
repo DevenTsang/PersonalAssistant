@@ -2,6 +2,14 @@ import Foundation
 import AVFoundation
 
 enum AudioUtil {
+    static var isMicGranted: Bool {
+        AVAudioApplication.shared.recordPermission == .granted
+    }
+
+    static var isMicDenied: Bool {
+        AVAudioApplication.shared.recordPermission == .denied
+    }
+
     static func requestMicPermission() async -> Bool {
         await withCheckedContinuation { continuation in
             AVAudioApplication.requestRecordPermission { granted in

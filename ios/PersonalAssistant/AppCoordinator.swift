@@ -33,6 +33,8 @@ final class AppCoordinator: ObservableObject {
     @Published var isLoggedIn = false
     @Published var hasVoiceprint = false
     @Published var micGranted = false
+    @Published var micDenied = false
+    @Published var isRestoringHistory = false
     @Published var voiceRunning = false
     @Published var voiceState = "stopped"
     @Published var voiceLevel: Float = 0
@@ -51,7 +53,9 @@ final class AppCoordinator: ObservableObject {
     private var pendingAssistantText: String?
     private var assistantFlushTask: Task<Void, Never>?
     private var didBootstrap = false
-    private var starting = false
+    private var didRestoreHistory = false
+    private var startTask: Task<Bool, Never>?
+    private var startRetryCount = 0
     private var cancellables = Set<AnyCancellable>()
 
     private init() {
@@ -62,6 +66,8 @@ final class AppCoordinator: ObservableObject {
         self.logServer = LogHTTPServer(log: log)
         self.isLoggedIn = !auth.cookieHeader.isEmpty
         self.hasVoiceprint = VoiceprintStore.load() != nil
+        self.micGranted = AudioUtil.isMicGranted
+        self.micDenied = AudioUtil.isMicDenied
         setupEngineCallbacks()
         auth.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in self?.refreshAuthState() }
@@ -147,8 +153,42 @@ final class AppCoordinator: ObservableObject {
         guard !didBootstrap else { return }
         didBootstrap = true
         refreshAuthState()
-        log.log("APP: bootstrap loggedIn=\(isLoggedIn) hasVoiceprint=\(hasVoiceprint)")
+        refreshMicState()
+        log.log("APP: bootstrap loggedIn=\(isLoggedIn) hasVoiceprint=\(hasVoiceprint) micGranted=\(micGranted) micDenied=\(micDenied)")
         Task { await startVoiceIfReady() }
+        Task { await restoreHistoryIfNeeded() }
+    }
+
+    private func refreshMicState() {
+        micGranted = AudioUtil.isMicGranted
+        micDenied = AudioUtil.isMicDenied
+    }
+
+    func restoreHistoryIfNeeded() async {
+        guard !didRestoreHistory else { return }
+        guard !auth.cookieHeader.isEmpty, VoiceprintStore.load() != nil else { return }
+        didRestoreHistory = true
+        let snapshot = turns
+        let currentSid = UserDefaults.standard.string(forKey: "pa.session_id") ?? ""
+        isRestoringHistory = true
+        defer { isRestoringHistory = false }
+        log.log("HISTORY: restore requested sessionId=\(currentSid.prefix(8))…")
+        guard let result = await ChatHistoryStore.fetch(baseURL: Self.baseURL, cookie: auth.cookieHeader, userId: Self.userId, sessionId: currentSid, log: log) else {
+            log.log("HISTORY: restore failed")
+            return
+        }
+        if currentSid.isEmpty, !result.sessionId.isEmpty {
+            UserDefaults.standard.set(result.sessionId, forKey: "pa.session_id")
+            engine.adoptSessionId(result.sessionId)
+            log.log("HISTORY: adopted sessionId \(result.sessionId.prefix(8))…")
+        }
+        guard !result.turns.isEmpty else { return }
+        guard assistantTurnID == nil, turns == snapshot else {
+            log.log("HISTORY: skip replace (live turns changed)")
+            return
+        }
+        turns = result.turns
+        log.log("HISTORY: restored \(result.turns.count) turns")
     }
 
     func refreshAuthState() {
@@ -167,13 +207,16 @@ final class AppCoordinator: ObservableObject {
     func requestMicPermission() async {
         let granted = await AudioUtil.requestMicPermission()
         micGranted = granted
-        log.log("APP: microphone permission=\(granted)")
+        micDenied = AudioUtil.isMicDenied
+        log.log("APP: microphone permission=\(granted) denied=\(micDenied)")
     }
 
     func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .active:
             log.log("APP: scene active")
+            refreshMicState()
+            startRetryCount = 0
             Task { await startVoiceIfReady() }
         case .background:
             log.log("APP: scene background")
@@ -184,19 +227,57 @@ final class AppCoordinator: ObservableObject {
     }
 
     func startVoiceIfReady() async {
-        guard !voiceRunning, !starting, !isEnrolling else { return }
+        if voiceRunning || isEnrolling { return }
         guard !auth.cookieHeader.isEmpty else { return }
         guard let emb = VoiceprintStore.load() else { return }
-        starting = true
-        defer { starting = false }
-        let sid = UserDefaults.standard.string(forKey: "pa.session_id") ?? ""
-        let ok = await engine.start(baseURL: Self.baseURL, cookie: auth.cookieHeader, userId: Self.userId, sessionId: sid, ownerEmbedding: emb)
-        voiceRunning = ok
-        if ok {
-            log.log("APP: voice engine started")
-        } else {
-            notice = "语音引擎启动失败，请检查麦克风权限与登录状态"
-            log.log("APP: voice engine start failed")
+        refreshMicState()
+        if micDenied {
+            notice = "语音引擎启动失败：麦克风权限未授权"
+            log.log("APP: voice start blocked: mic denied")
+            return
+        }
+        if let task = startTask {
+            _ = await task.value
+            return
+        }
+        let task = Task { @MainActor [weak self] () -> Bool in
+            guard let self else { return false }
+            let sid = UserDefaults.standard.string(forKey: "pa.session_id") ?? ""
+            let ok = await self.engine.start(baseURL: Self.baseURL, cookie: self.auth.cookieHeader, userId: Self.userId, sessionId: sid, ownerEmbedding: emb)
+            self.voiceRunning = ok
+            self.refreshMicState()
+            self.startTask = nil
+            if ok {
+                self.startRetryCount = 0
+                self.notice = ""
+                self.log.log("APP: voice engine started")
+            } else {
+                let reason = self.engine.lastStartError ?? "未知错误"
+                self.notice = "语音引擎启动失败：\(reason)"
+                self.log.log("APP: voice engine start failed: \(reason)")
+                if self.shouldRetryStart(reason: reason) {
+                    self.scheduleStartRetry()
+                }
+            }
+            return ok
+        }
+        startTask = task
+        _ = await task.value
+    }
+
+    private func shouldRetryStart(reason: String) -> Bool {
+        guard startRetryCount < 1, !AudioUtil.isMicDenied else { return false }
+        return reason.contains("音频会话") || reason.contains("音频引擎") || reason.contains("语音识别启动") || reason == "未知错误"
+    }
+
+    private func scheduleStartRetry() {
+        startRetryCount += 1
+        log.log("APP: schedule voice engine start retry #\(startRetryCount)")
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard let self, !self.voiceRunning else { return }
+            self.log.log("APP: retry voice engine start")
+            await self.startVoiceIfReady()
         }
     }
 

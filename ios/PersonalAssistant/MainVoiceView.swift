@@ -47,6 +47,7 @@ struct MainVoiceView: View {
             SettingsView().environmentObject(app)
         }
         .onAppear {
+            Task { await app.restoreHistoryIfNeeded() }
             Task { await app.startVoiceIfReady() }
         }
         .onChange(of: app.voiceState) { _, newState in
@@ -71,16 +72,64 @@ struct MainVoiceView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 14) {
             Spacer(minLength: 8)
-            VoiceOrbView(state: app.voiceState, level: app.voiceLevel)
-            Text(app.liveTranscript.isEmpty ? MateTheme.statusHint(for: app.voiceState) : app.liveTranscript)
-                .font(app.liveTranscript.isEmpty ? .callout : .title3.weight(.medium))
-                .foregroundStyle(app.liveTranscript.isEmpty ? Color.white.opacity(0.58) : Color.white.opacity(0.94))
-                .multilineTextAlignment(.center)
-                .lineLimit(3)
-                .frame(maxWidth: 320, minHeight: 44, alignment: .top)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: app.liveTranscript)
+            MateMark(size: 64)
+            Text("有什么可以帮你？")
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.94))
+            if app.liveTranscript.isEmpty {
+                Text(MateTheme.statusHint(for: app.voiceState))
+                    .font(.callout)
+                    .foregroundStyle(.white.opacity(0.58))
+                    .multilineTextAlignment(.center)
+            } else {
+                Text(app.liveTranscript)
+                    .font(.title3.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.94))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+            }
+            if app.isRestoringHistory {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.white.opacity(0.7))
+                    Text("正在加载对话…")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+                .padding(.top, 4)
+            }
+            if !app.micGranted {
+                VStack(spacing: 8) {
+                    Text(app.micDenied ? "麦克风权限已被拒绝，请在系统设置中开启" : "需要麦克风权限才能开始对话")
+                        .font(.caption)
+                        .foregroundStyle(.orange.opacity(0.95))
+                        .multilineTextAlignment(.center)
+                    Button(app.micDenied ? "去设置开启" : "授权麦克风") {
+                        if app.micDenied {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        } else {
+                            Task {
+                                await app.requestMicPermission()
+                                await app.startVoiceIfReady()
+                            }
+                        }
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(MateTheme.accentDeep)
+                }
+                .padding(.top, 6)
+            }
+            if !app.notice.isEmpty {
+                Text(app.notice)
+                    .font(.caption)
+                    .foregroundStyle(.orange.opacity(0.92))
+                    .multilineTextAlignment(.center)
+            }
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

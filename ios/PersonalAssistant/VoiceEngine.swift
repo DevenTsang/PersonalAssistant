@@ -61,6 +61,16 @@ final class VoiceEngine {
     private var restartAttempts = 0
     private var ttsWarmed = false
     private var watchdogTimer: Timer?
+    private var startError: String?
+
+    var lastStartError: String? {
+        lock.lock(); defer { lock.unlock() }
+        return startError
+    }
+
+    private func setStartError(_ message: String?) {
+        lock.lock(); startError = message; lock.unlock()
+    }
 
     // audioQueue-confined
     private var converter: AVAudioConverter?
@@ -227,6 +237,10 @@ final class VoiceEngine {
         }
     }
 
+    func adoptSessionId(_ sid: String) {
+        setSessionId(sid)
+    }
+
     private func resumeAudio(reason: String) {
         guard isRunning() else { return }
         log.log("LOOP: resume/reinit audio (\(reason)) state=\(getState().rawValue)")
@@ -314,6 +328,7 @@ final class VoiceEngine {
 
     func start(baseURL: String, cookie: String, userId: String, sessionId: String, ownerEmbedding: [Float]?) async -> Bool {
         guard !isRunning() else { return true }
+        setStartError(nil)
         lock.lock()
         config = Config(baseURL: baseURL, cookie: cookie, userId: userId)
         self.sessionId = sessionId
@@ -322,16 +337,22 @@ final class VoiceEngine {
 
         let granted = await AudioUtil.requestMicPermission()
         guard granted else {
+            setStartError("麦克风权限未授权")
             log.log("LOOP: microphone permission denied")
             return false
         }
-        guard loadVAD(), loadCAMPP() else { return false }
+        guard loadVAD(), loadCAMPP() else {
+            setStartError("语音模型缺失")
+            return false
+        }
 
         guard SpeechTranscriber.isAvailable else {
+            setStartError("端侧语音识别不可用")
             log.log("LOOP: SpeechTranscriber unavailable")
             return false
         }
         guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "zh-CN")) else {
+            setStartError("zh-CN 语言不支持")
             log.log("LOOP: zh-CN unsupported")
             return false
         }
@@ -345,15 +366,18 @@ final class VoiceEngine {
                 log.log("LOOP: ASR asset installed")
             }
         } catch {
+            setStartError("语音识别资产安装失败：\(error.localizedDescription)")
             log.log("LOOP: ASR asset error \(error.localizedDescription)")
             return false
         }
         guard let fmt = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [tr]) else {
+            setStartError("无可用语音识别格式")
             log.log("LOOP: no compatible ASR audio format")
             return false
         }
         guard fmt.sampleRate == 16000, fmt.channelCount == 1,
               (fmt.commonFormat == .pcmFormatFloat32 || fmt.commonFormat == .pcmFormatInt16) else {
+            setStartError("语音识别音频格式不支持")
             log.log("LOOP: unsupported ASR format \(fmt.sampleRate)Hz/\(fmt.channelCount)ch fmt=\(fmt.commonFormat.rawValue) interleaved=\(fmt.isInterleaved)")
             return false
         }
@@ -367,6 +391,7 @@ final class VoiceEngine {
         asrFormat = fmt
         asrConverter = AVAudioConverter(from: targetFormat, to: fmt)
         if asrConverter == nil {
+            setStartError("音频格式转换器创建失败")
             log.log("LOOP: failed to create ASR format converter")
             return false
         }
@@ -396,6 +421,7 @@ final class VoiceEngine {
         restarting = false
         setRunning(true)
         guard setupSessionAndEngine() else {
+            if lastStartError == nil { setStartError("音频会话或引擎启动失败") }
             setRunning(false)
             removeEngineObservers()
             stopWatchdog()
@@ -408,6 +434,7 @@ final class VoiceEngine {
         do {
             try await an.start(inputSequence: stream)
         } catch {
+            setStartError("语音识别启动失败：\(error.localizedDescription)")
             log.log("LOOP: analyzer start error \(error.localizedDescription)")
             setRunning(false)
             removeEngineObservers()
@@ -464,6 +491,7 @@ final class VoiceEngine {
             try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
             try session.setActive(true)
         } catch {
+            setStartError("音频会话启动失败：\(error.localizedDescription)")
             log.log("LOOP: session error \(error.localizedDescription)")
             setAudioSuspended(true)
             return false
@@ -538,6 +566,7 @@ final class VoiceEngine {
         do {
             try engine.start()
         } catch {
+            setStartError("音频引擎启动失败：\(error.localizedDescription)")
             log.log("LOOP: engine start error \(error.localizedDescription)")
             removeTapIfInstalled()
             return false
