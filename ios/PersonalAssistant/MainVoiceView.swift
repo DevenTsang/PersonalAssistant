@@ -21,17 +21,23 @@ struct MainVoiceView: View {
                 .offset(x: 140, y: 280)
                 .allowsHitTesting(false)
 
-            VStack(spacing: 0) {
-                topBar
-                Group {
-                    if app.turns.isEmpty {
-                        emptyState
-                    } else {
-                        conversation
-                    }
+            Group {
+                if app.turns.isEmpty {
+                    emptyState
+                } else {
+                    conversation
                 }
-                VoiceDock()
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .overlay(alignment: .top) {
+            statusPill
+                .padding(.top, 8)
+                .allowsHitTesting(false)
+        }
+        .overlay(alignment: .bottom) {
+            FloatingVoiceButton()
+                .padding(.bottom, 12)
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $app.showSettings) {
@@ -45,54 +51,26 @@ struct MainVoiceView: View {
         }
     }
 
-    private var topBar: some View {
-        HStack(spacing: 12) {
-            MateMark(size: 34)
-            Text("Mate")
-                .font(.system(size: 22, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
-            Spacer()
-            statusPill
-            Button {
-                app.showSettings = true
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .accessibilityLabel("设置")
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
-    }
-
     private var statusPill: some View {
         HStack(spacing: 6) {
             Circle()
                 .fill(MateTheme.statusColor(for: app.voiceState))
-                .frame(width: 7, height: 7)
+                .frame(width: 6, height: 6)
             Text(MateTheme.statusTitle(for: app.voiceState))
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.86))
+                .foregroundStyle(.white.opacity(0.88))
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Capsule().fill(Color.white.opacity(0.08)))
-        .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.5))
-        .accessibilityElement(children: .combine)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .glassEffect(.regular, in: Capsule())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("语音状态：\(MateTheme.statusTitle(for: app.voiceState))")
     }
 
     private var emptyState: some View {
         VStack(spacing: 18) {
             Spacer(minLength: 8)
             VoiceOrbView(state: app.voiceState, level: app.voiceLevel)
-            Text(MateTheme.statusTitle(for: app.voiceState))
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(.white)
             Text(app.liveTranscript.isEmpty ? MateTheme.statusHint(for: app.voiceState) : app.liveTranscript)
                 .font(app.liveTranscript.isEmpty ? .callout : .title3.weight(.medium))
                 .foregroundStyle(app.liveTranscript.isEmpty ? Color.white.opacity(0.58) : Color.white.opacity(0.94))
@@ -102,14 +80,16 @@ struct MainVoiceView: View {
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: app.liveTranscript)
             Spacer()
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 24)
+        .padding(.top, 56)
+        .padding(.bottom, 116)
     }
 
     private var conversation: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 20) {
                     ForEach(app.turns) { turn in
                         TurnRow(turn: turn)
                     }
@@ -118,17 +98,17 @@ struct MainVoiceView: View {
                             Text(app.liveTranscript)
                                 .font(.callout)
                                 .foregroundStyle(.white.opacity(0.62))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
                                 .background(Capsule().fill(Color.white.opacity(0.06)))
                             Spacer(minLength: 40)
                         }
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 12)
+                .padding(.horizontal, 18)
+                .padding(.top, 56)
+                .padding(.bottom, 116)
             }
             .scrollIndicators(.hidden)
             .onChange(of: app.turns.count) { _, _ in
@@ -166,96 +146,100 @@ private struct TurnRow: View {
     var body: some View {
         if turn.role == .user {
             HStack {
-                Spacer(minLength: 48)
+                Spacer(minLength: 56)
                 Text(turn.text)
                     .font(.body)
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
                     .background(
                         LinearGradient(
                             colors: [MateTheme.accentDeep, MateTheme.tealDeep],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
-                        in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
                     )
                     .textSelection(.enabled)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         } else {
-            HStack(alignment: .top, spacing: 10) {
-                MateMark(size: 28)
-                RichMessageView(text: turn.text)
-                    .padding(14)
-                    .background(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .fill(MateTheme.cardFill)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .stroke(MateTheme.cardStroke, lineWidth: 0.5)
-                    )
-                    .textSelection(.enabled)
-                Spacer(minLength: 16)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            RichMessageView(text: turn.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
         }
     }
 }
 
-private struct VoiceDock: View {
+private struct FloatingVoiceButton: View {
     @EnvironmentObject var app: AppCoordinator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var buttonIcon: String {
-        app.voiceRunning ? "stop.fill" : "mic.fill"
+    private var active: Bool {
+        app.voiceState != "stopped"
     }
 
-    private var buttonTint: Color {
-        app.voiceState == "speaking" ? Color.orange : MateTheme.accentDeep
+    private var buttonColors: [Color] {
+        if active {
+            return [MateTheme.accentDeep.opacity(0.78), MateTheme.tealDeep.opacity(0.82)]
+        }
+        return [Color.white.opacity(0.12), Color.white.opacity(0.06)]
     }
 
     var body: some View {
-        GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 12) {
-                LevelBars(
-                    level: app.voiceLevel,
-                    active: app.voiceState == "listening" || app.voiceState == "speaking"
-                )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(MateTheme.statusTitle(for: app.voiceState))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                    Text(MateTheme.statusHint(for: app.voiceState))
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.6))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                Button {
-                    toggle()
-                } label: {
-                    Image(systemName: buttonIcon)
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 52, height: 52)
-                }
-                .buttonStyle(.glassProminent)
-                .tint(buttonTint)
-                .buttonBorderShape(.circle)
-                .accessibilityLabel(app.voiceRunning ? "停止语音" : "开始对话")
+        ZStack {
+            Circle()
+                .fill(MateTheme.accent.opacity(active ? 0.30 : 0))
+                .frame(width: 96, height: 96)
+                .blur(radius: 18)
+                .allowsHitTesting(false)
+
+            ZStack {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: buttonColors,
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                WaveformBars(level: app.voiceLevel, state: app.voiceState, active: active, reduceMotion: reduceMotion)
             }
-            .padding(.leading, 16)
-            .padding(.trailing, 8)
-            .padding(.vertical, 8)
-            .glassEffect(.regular, in: Capsule())
+            .frame(width: 78, height: 78)
+            .contentShape(Circle())
+            .glassEffect(.regular.interactive(), in: Circle())
+            .overlay(
+                Circle()
+                    .stroke(
+                        active ? MateTheme.accent.opacity(0.88) : Color.white.opacity(0.16),
+                        lineWidth: 1
+                    )
+            )
+            .contentShape(Circle())
+            .gesture(
+                LongPressGesture(minimumDuration: 0.45, maximumDistance: 24)
+                    .onEnded { _ in
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        app.showSettings = true
+                    }
+                    .exclusively(before: TapGesture().onEnded {
+                        toggle()
+                    })
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(active ? "语音运行中，轻点停止，长按打开设置" : "语音已停止，轻点开始，长按打开设置")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {
+                toggle()
+            }
+            .accessibilityAction(named: Text("设置")) {
+                app.showSettings = true
+            }
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
     }
 
     private func toggle() {
-        if app.voiceRunning {
+        if active {
             Task { await app.stopVoice(reason: "user") }
         } else {
             Task { await app.startVoiceIfReady() }
@@ -263,22 +247,41 @@ private struct VoiceDock: View {
     }
 }
 
-private struct LevelBars: View {
+private struct WaveformBars: View {
     let level: Float
+    let state: String
     let active: Bool
+    let reduceMotion: Bool
 
     var body: some View {
-        HStack(alignment: .center, spacing: 3) {
-            ForEach(0..<5, id: \.self) { index in
-                let weights: [CGFloat] = [0.45, 0.75, 1.0, 0.72, 0.5]
-                let height = 6 + CGFloat(level) * 22 * weights[index]
-                Capsule()
-                    .fill(active ? MateTheme.mint : Color.white.opacity(0.35))
-                    .frame(width: 3.5, height: max(4, height))
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || !active)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .center, spacing: 5) {
+                ForEach(0..<5, id: \.self) { index in
+                    let weights: [CGFloat] = [0.42, 0.72, 1.0, 0.78, 0.48]
+                    Capsule()
+                        .fill(active ? Color.white.opacity(0.96) : Color.white.opacity(0.42))
+                        .frame(width: 6, height: barHeight(index: index, time: t, weight: weights[index]))
+                }
             }
+            .animation(.easeOut(duration: 0.12), value: level)
         }
-        .frame(width: 32, height: 30)
-        .animation(.easeOut(duration: 0.12), value: level)
         .accessibilityHidden(true)
+    }
+
+    private func barHeight(index: Int, time: Double, weight: CGFloat) -> CGFloat {
+        if !active {
+            return 8 + 14 * weight
+        }
+        if state == "listening" {
+            return 8 + CGFloat(level) * 28 * weight
+        }
+        let wave: Double
+        if reduceMotion {
+            wave = 0.6
+        } else {
+            wave = 0.55 + 0.45 * abs(sin(time * 3.2 + Double(index) * 0.8))
+        }
+        return 8 + 26 * weight * CGFloat(wave)
     }
 }

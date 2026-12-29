@@ -5,16 +5,24 @@ import MermaidRender
 enum RichSegment {
     case prose(String)
     case mermaid(String)
+    case infographic(String, Bool)
 }
 
 enum RichMessageParser {
+    private enum FenceKind {
+        case prose
+        case mermaid
+        case infographic
+    }
+
     static func parse(_ text: String) -> [RichSegment] {
         guard !text.isEmpty else { return [] }
         var segments: [RichSegment] = []
         var prose: [String] = []
         var mermaid: [String] = []
+        var infographic: [String] = []
         var inFence = false
-        var inMermaid = false
+        var fenceKind: FenceKind = .prose
 
         func flushProse() {
             let source = prose.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -32,40 +40,69 @@ enum RichMessageParser {
             mermaid.removeAll(keepingCapacity: true)
         }
 
+        func flushInfographic(complete: Bool) {
+            let source = infographic.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !source.isEmpty {
+                segments.append(.infographic(source, complete))
+            }
+            infographic.removeAll(keepingCapacity: true)
+        }
+
         for line in text.components(separatedBy: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if !inFence {
                 if trimmed.hasPrefix("```") {
                     let language = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces).lowercased()
-                    if language.hasPrefix("mermaid") {
+                    if language.hasPrefix("infographic") {
                         flushProse()
                         inFence = true
-                        inMermaid = true
+                        fenceKind = .infographic
+                        infographic.removeAll(keepingCapacity: true)
+                    } else if language.hasPrefix("mermaid") {
+                        flushProse()
+                        inFence = true
+                        fenceKind = .mermaid
+                        mermaid.removeAll(keepingCapacity: true)
                     } else {
                         inFence = true
-                        inMermaid = false
+                        fenceKind = .prose
                         prose.append(line)
                     }
                 } else {
                     prose.append(line)
                 }
             } else if trimmed.hasPrefix("```") {
-                if inMermaid {
-                    flushMermaid()
-                } else {
+                switch fenceKind {
+                case .prose:
                     prose.append(line)
+                case .mermaid:
+                    flushMermaid()
+                case .infographic:
+                    flushInfographic(complete: true)
                 }
                 inFence = false
-                inMermaid = false
-            } else if inMermaid {
-                mermaid.append(line)
+                fenceKind = .prose
             } else {
-                prose.append(line)
+                switch fenceKind {
+                case .prose:
+                    prose.append(line)
+                case .mermaid:
+                    mermaid.append(line)
+                case .infographic:
+                    infographic.append(line)
+                }
             }
         }
 
-        if inMermaid {
-            flushMermaid()
+        if inFence {
+            switch fenceKind {
+            case .mermaid:
+                flushMermaid()
+            case .infographic:
+                flushInfographic(complete: false)
+            case .prose:
+                break
+            }
         }
         flushProse()
         return segments
@@ -89,11 +126,8 @@ struct RichMessageView: View {
                 case .mermaid(let source):
                     MermaidView(source, spacing: .compact)
                         .frame(maxWidth: .infinity)
-                        .padding(8)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.white.opacity(0.04))
-                        )
+                case .infographic(let source, let complete):
+                    InfographicSegmentView(dsl: source, isComplete: complete)
                 }
             }
         }
