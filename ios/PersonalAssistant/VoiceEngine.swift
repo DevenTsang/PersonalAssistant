@@ -1333,32 +1333,146 @@ final class VoiceEngine {
 
     private func fallbackZhVoice() -> AVSpeechSynthesisVoice? {
         let voices = AVSpeechSynthesisVoice.speechVoices()
-        return voices.first(where: { $0.language == "zh-CN" && $0.quality == .premium })
-            ?? voices.first(where: { $0.language == "zh-CN" && $0.quality == .enhanced })
-            ?? voices.first(where: { $0.language == "zh-CN" })
-            ?? voices.first(where: { $0.language.hasPrefix("zh") })
+        return voices.first(where: { ($0.language == "zh-CN" || $0.language == "cmn-CN") && $0.quality == .premium })
+            ?? voices.first(where: { ($0.language == "zh-CN" || $0.language == "cmn-CN") && $0.quality == .enhanced })
+            ?? voices.first(where: { $0.language == "zh-CN" || $0.language == "cmn-CN" })
+            ?? voices.first(where: { Self.isChineseLanguage($0.language) })
     }
 
-    // ttsQueue-only: builds a configured utterance (system voice via language API, tuned prosody, no boundary delays).
+    private static let spokenVoicePrefKey = "SpokenContentDefaultVoiceSelectionsByLanguage"
+    private static let accessibilityPrefDomain = "com.apple.Accessibility"
+
+    private static func isChineseLanguage(_ code: String) -> Bool {
+        let l = code.lowercased()
+        return l.hasPrefix("zh") || l.hasPrefix("cmn") || l.hasPrefix("yue")
+    }
+
+    private static func isChineseVoiceID(_ id: String) -> Bool {
+        let l = id.lowercased()
+        return l.contains(".zh-") || l.contains(".zh_") || l.contains("cmn-") || l.contains("yue-")
+    }
+
+    // Best effort: the user's Read & Speak voice selection lives in com.apple.Accessibility prefs.
+    private func readSystemVoiceSelections() -> (value: Any?, source: String) {
+        if let ud = UserDefaults(suiteName: Self.accessibilityPrefDomain),
+           let v = ud.object(forKey: Self.spokenVoicePrefKey) {
+            return (v, "suite")
+        }
+        if let v = UserDefaults.standard.persistentDomain(forName: Self.accessibilityPrefDomain)?[Self.spokenVoicePrefKey] {
+            return (v, "persistent")
+        }
+        if let v = CFPreferencesCopyAppValue(Self.spokenVoicePrefKey as CFString, Self.accessibilityPrefDomain as CFString) {
+            return (v, "cfprefs")
+        }
+        return (nil, "none")
+    }
+
+    private static func extractVoiceSelections(_ value: Any) -> [(lang: String, voiceId: String)] {
+        var out: [(String, String)] = []
+        func visit(_ node: Any, langHint: String?) {
+            if let dict = node as? [String: Any] {
+                let lang = (dict["boundLanguage"] as? String) ?? (dict["language"] as? String) ?? langHint ?? ""
+                if let vid = dict["voiceId"] as? String {
+                    out.append((lang, vid))
+                }
+                for (k, v) in dict where v is [Any] || v is [String: Any] {
+                    let hint = Self.isChineseLanguage(k) ? k : langHint
+                    visit(v, langHint: hint)
+                }
+            } else if let arr = node as? [Any] {
+                var pendingLang: String?
+                for item in arr {
+                    if let s = item as? String {
+                        pendingLang = s
+                    } else if let d = item as? [String: Any] {
+                        let lang = (d["boundLanguage"] as? String) ?? (d["language"] as? String) ?? pendingLang ?? langHint ?? ""
+                        if let vid = d["voiceId"] as? String {
+                            out.append((lang, vid))
+                        } else {
+                            visit(d, langHint: pendingLang ?? langHint)
+                        }
+                        pendingLang = nil
+                    }
+                }
+            }
+        }
+        visit(value, langHint: nil)
+        return out
+    }
+
+    // ttsQueue-only: resolves the Chinese voice from the system preference, then the language API, then the installed ranking.
+    private func resolveSystemVoice() -> (voice: AVSpeechSynthesisVoice?, source: String, requested: String, diag: String) {
+        let sysLang = AVSpeechSynthesisVoice.currentLanguageCode()
+        let requested = Self.isChineseLanguage(sysLang) ? sysLang : "zh-CN"
+        var candidates: [String] = [requested]
+        let lower = sysLang.lowercased()
+        if lower.hasPrefix("cmn-") {
+            let alias = "zh-" + String(sysLang.dropFirst(4))
+            if !candidates.contains(alias) { candidates.append(alias) }
+        }
+        if requested != "zh-CN" { candidates.append("zh-CN") }
+
+        let (raw, prefSource) = readSystemVoiceSelections()
+        var prefIds: [String] = []
+        if let raw {
+            let entries = Self.extractVoiceSelections(raw)
+            let zhEntries = entries.filter { Self.isChineseLanguage($0.lang) || Self.isChineseVoiceID($0.voiceId) }
+            prefIds = zhEntries.map { "\($0.lang)->\($0.voiceId)" }
+            let sysLower = sysLang.lowercased()
+            func rank(_ lang: String, _ id: String) -> Int {
+                let l = lang.lowercased()
+                if l == sysLower { return 3 }
+                if l.hasPrefix("zh-cn") || l.hasPrefix("zh-hans") || l.hasPrefix("cmn-cn") { return 2 }
+                return Self.isChineseLanguage(l) || Self.isChineseVoiceID(id) ? 1 : 0
+            }
+            let ordered = zhEntries.sorted { rank($0.lang, $0.voiceId) > rank($1.lang, $1.voiceId) }
+            for entry in ordered where rank(entry.lang, entry.voiceId) > 0 {
+                if let v = AVSpeechSynthesisVoice(identifier: entry.voiceId), Self.isChineseLanguage(v.language) {
+                    let diag = Self.diagString(sysLang: sysLang, requested: requested, prefSource: prefSource, prefIds: prefIds, candidates: candidates, chosen: v, source: "prefs")
+                    return (v, "prefs", requested, diag)
+                }
+            }
+        }
+
+        for lang in candidates {
+            if let v = AVSpeechSynthesisVoice(language: lang), Self.isChineseLanguage(v.language) {
+                let diag = Self.diagString(sysLang: sysLang, requested: requested, prefSource: prefSource, prefIds: prefIds, candidates: candidates, chosen: v, source: "lang")
+                return (v, "lang", requested, diag)
+            }
+        }
+
+        let fb = fallbackZhVoice()
+        let diag = Self.diagString(sysLang: sysLang, requested: requested, prefSource: prefSource, prefIds: prefIds, candidates: candidates, chosen: fb, source: "fallback")
+        return (fb, "fallback", requested, diag)
+    }
+
+    private static func diagString(sysLang: String, requested: String, prefSource: String, prefIds: [String], candidates: [String], chosen: AVSpeechSynthesisVoice?, source: String) -> String {
+        let langVoices = candidates.compactMap { lang -> String? in
+            guard let v = AVSpeechSynthesisVoice(language: lang) else { return nil }
+            return "\(lang)=\(v.identifier)|\(v.language)|q\(v.quality.rawValue)"
+        }.joined(separator: ",")
+        let prefDesc = prefIds.isEmpty ? "none" : prefIds.joined(separator: ",")
+        return "sysLang=\(sysLang) req=\(requested) prefSrc=\(prefSource) prefIds=[\(prefDesc)] langVoices=[\(langVoices)] chosen=\(chosen?.identifier ?? "nil") src=\(source)"
+    }
+
+    // ttsQueue-only: builds a configured utterance (system voice, tuned prosody, no boundary delays).
     private func makeUtterance(_ text: String) -> AVSpeechUtterance {
         let u = AVSpeechUtterance(string: text)
-        let sysLang = AVSpeechSynthesisVoice.currentLanguageCode()
-        let requested = sysLang.lowercased().hasPrefix("zh") ? sysLang : "zh-CN"
-        let voice = AVSpeechSynthesisVoice(language: requested) ?? fallbackZhVoice()
+        let resolved = resolveSystemVoice()
+        let voice = resolved.voice
         if let voice {
             if !sysDiagLogged {
                 sysDiagLogged = true
-                let zhCount = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.lowercased().hasPrefix("zh") }.count
-                log.log("TTS: sysLang=\(sysLang) req=\(requested) zhVoices=\(zhCount)")
+                log.log("TTS: diag \(resolved.diag)")
             }
             if lastLoggedVoiceID != voice.identifier {
                 lastLoggedVoiceID = voice.identifier
-                log.log("TTS: voice=\(voice.identifier) quality=\(voice.quality.rawValue) lang=\(voice.language) req=\(requested) rate=\(ttsRate) pitch=\(ttsPitch)")
+                log.log("TTS: voice=\(voice.identifier) quality=\(voice.quality.rawValue) lang=\(voice.language) req=\(resolved.requested) src=\(resolved.source) rate=\(ttsRate) pitch=\(ttsPitch)")
             }
             u.voice = voice
         } else if lastLoggedVoiceID != "<none>" {
             lastLoggedVoiceID = "<none>"
-            log.log("TTS: no zh voice available (sysLang=\(sysLang) req=\(requested))")
+            log.log("TTS: no zh voice available (\(resolved.diag))")
         }
         u.rate = ttsRate
         u.pitchMultiplier = ttsPitch

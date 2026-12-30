@@ -405,7 +405,8 @@ final class AppCoordinator: ObservableObject {
                 try logServer.start()
                 logServerRunning = true
                 let ip = LogHTTPServer.localIPAddress() ?? "127.0.0.1"
-                log.log("APP: log server started http://\(ip):8787/")
+                let ip6 = LogHTTPServer.localIPv6Address().map { "http://[\($0)]:8787/" } ?? "none"
+                log.log("APP: log server started http://\(ip):8787/ ipv6=\(ip6)")
             } catch {
                 logServerRunning = false
                 notice = "日志服务启动失败：\(error.localizedDescription)"

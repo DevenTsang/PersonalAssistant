@@ -6,7 +6,8 @@ final class LogHTTPServer {
     private let log: AppLog
     private let port: UInt16
     private let queue = DispatchQueue(label: "com.deven.personalassistant.log.http")
-    private var listener: NWListener?
+    private var listeners: [NWListener] = []
+    private var readyIDs = Set<ObjectIdentifier>()
     private(set) var isRunning = false
 
     init(log: AppLog, port: UInt16 = 8787) {
@@ -19,32 +20,52 @@ final class LogHTTPServer {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
             throw NSError(domain: "LogHTTPServer", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid port"])
         }
-        let l = try NWListener(using: .tcp, on: nwPort)
-        l.newConnectionHandler = { [weak self] connection in
+        let primary = try NWListener(using: .tcp, on: nwPort)
+        attach(primary, label: "tcp")
+        // Secondary IPv6 wildcard listener; harmless if the primary already covers IPv6 or binding is refused.
+        if let any6 = IPv6Address("::") {
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
+            params.requiredLocalEndpoint = .hostPort(host: .ipv6(any6), port: nwPort)
+            if let v6 = try? NWListener(using: params) {
+                attach(v6, label: "ipv6")
+            } else {
+                log.log("LOGHTTP: ipv6 listener unavailable")
+            }
+        }
+    }
+
+    private func attach(_ listener: NWListener, label: String) {
+        let id = ObjectIdentifier(listener)
+        listener.newConnectionHandler = { [weak self] connection in
             self?.handle(connection)
         }
-        l.stateUpdateHandler = { [weak self] state in
+        listener.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {
             case .ready:
+                self.readyIDs.insert(id)
                 self.isRunning = true
-                self.log.log("LOGHTTP: listening on port \(self.port)")
+                self.log.log("LOGHTTP: \(label) listening on port \(self.port)")
             case .failed(let error):
-                self.isRunning = false
-                self.log.log("LOGHTTP: failed \(error.localizedDescription)")
+                self.readyIDs.remove(id)
+                self.isRunning = !self.readyIDs.isEmpty
+                self.log.log("LOGHTTP: \(label) failed \(error.localizedDescription)")
             case .cancelled:
-                self.isRunning = false
+                self.readyIDs.remove(id)
+                self.isRunning = !self.readyIDs.isEmpty
             default:
                 break
             }
         }
-        l.start(queue: queue)
-        listener = l
+        listeners.append(listener)
+        listener.start(queue: queue)
     }
 
     func stop() {
-        listener?.cancel()
-        listener = nil
+        for l in listeners { l.cancel() }
+        listeners.removeAll()
+        readyIDs.removeAll()
         isRunning = false
     }
 
@@ -132,5 +153,26 @@ final class LogHTTPServer {
             }
         }
         return address
+    }
+
+    static func localIPv6Address() -> String? {
+        var result: String?
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+        for ptr in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let interface = ptr.pointee
+            guard let addr = interface.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET6) else { continue }
+            if (Int32(interface.ifa_flags) & IFF_LOOPBACK) != 0 { continue }
+            let name = String(cString: interface.ifa_name)
+            var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let ip = String(cString: hostname)
+                if ip.lowercased().hasPrefix("fe80") { continue }
+                if name == "en0" { return ip }
+                if result == nil { result = ip }
+            }
+        }
+        return result
     }
 }
