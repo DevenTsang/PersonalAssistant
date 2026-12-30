@@ -1455,6 +1455,12 @@ final class VoiceEngine {
         return (fb, "fallback", requested, diag)
     }
 
+    // TTS probe only (M1.7.3): read-only snapshot of the production voice/prosody; call only while the voice engine is stopped.
+    func probeVoiceConfig() -> (voice: AVSpeechSynthesisVoice?, source: String, requested: String, diag: String, rate: Float, pitch: Float) {
+        let r = resolveSystemVoice()
+        return (r.voice, r.source, r.requested, r.diag, ttsRate, ttsPitch)
+    }
+
     private static func diagString(sysLang: String, requested: String, prefSource: String, prefIds: [String], candidates: [String], chosen: AVSpeechSynthesisVoice?, source: String) -> String {
         let langVoices = candidates.compactMap { lang -> String? in
             guard let v = AVSpeechSynthesisVoice(language: lang) else { return nil }

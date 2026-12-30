@@ -36,6 +36,7 @@ final class AppCoordinator: ObservableObject {
         static let resetVoiceprint = "pa.settings.reset_voiceprint"
         static let actionLogout = "pa.settings.action_logout"
         static let logServerEnabled = "pa.log_server_enabled"
+        static let actionTTSProbe = "pa.settings.action_tts_probe"
     }
 
     let log: AppLog
@@ -187,6 +188,15 @@ final class AppCoordinator: ObservableObject {
         if wantLogServer != logServerRunning {
             log.log("SETTINGS: log server -> \(wantLogServer) (from system Settings)")
             setLogServer(wantLogServer)
+        }
+        if defaults.bool(forKey: SettingsKeys.actionTTSProbe) {
+            defaults.set(false, forKey: SettingsKeys.actionTTSProbe)
+            log.log("SETTINGS: tts probe requested from system Settings")
+            await stopVoice(reason: "tts probe")
+            let cfg = engine.probeVoiceConfig()
+            let probe = TTSProbe(log: log, voice: cfg.voice, rate: cfg.rate, pitch: cfg.pitch)
+            await probe.run(source: cfg.source, requested: cfg.requested, diag: cfg.diag)
+            log.log("SETTINGS: tts probe finished")
         }
     }
 
