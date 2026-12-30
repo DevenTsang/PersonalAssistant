@@ -22,12 +22,12 @@
 			<key>Title</key>
 			<string>配置步骤</string>
 			<key>FooterText</key>
-			<string>1. 设置 → 无障碍 → 人声快捷指令
-2. 轻点「添加操作」，再轻点「继续」
-3. 在「选取操作」页搜索并选择系统「打开 App」，App 选择 Mate
-4. 输入短语「你好小May」，按提示朗读 3 次
-5. 再次轻点「添加操作」→「继续」，同样选择「打开 App」→ Mate，短语输入「小May小May」并朗读 3 次
-若「选取操作」中没有「打开 App」，改选「Siri 请求」并输入「打开 Mate」。</string>
+			<string>1. 打开「快捷指令」App，轻点右上角「+」
+2. 添加操作 → 搜索并选择「打开 App」→ 选择 Mate → 下一步，命名为「打开 Mate」
+3. 设置 → 无障碍 → 人声快捷指令 → 设置人声快捷指令 / 添加操作 → 继续
+4. 在「选取操作」页的「快捷指令」分组中选择「打开 Mate」
+5. 输入短语「你好小May」，按提示朗读 3 次
+6. 再次添加操作：「选取操作」同样选「打开 Mate」，短语输入「小May小May」并朗读 3 次</string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -35,7 +35,7 @@
 			<key>Title</key>
 			<string>说明</string>
 			<key>FooterText</key>
-			<string>Mate 打开后自动开始聆听，无需在「选取操作」中查找 Mate 的动作。人声快捷指令由系统管理，Mate 内无法开启或修改；启用后状态栏会显示麦克风图标。</string>
+			<string>两个唤醒词共用同一个「打开 Mate」快捷指令。人声快捷指令由系统管理，Mate 内无法开启或修改；启用后状态栏会显示麦克风图标。</string>
 		</dict>
 	</array>
 </dict>
