@@ -66,6 +66,8 @@ final class VoiceEngine {
     private var ttsWarmed = false
     private var watchdogTimer: Timer?
     private var startError: String?
+    private var interruptionRecoveryWork: DispatchWorkItem?
+    private let interruptionRecoveryDelays: [TimeInterval] = [1.0, 2.0, 4.0, 8.0]
 
     var lastStartError: String? {
         lock.lock(); defer { lock.unlock() }
@@ -374,11 +376,49 @@ final class VoiceEngine {
             try? engine.inputNode.setVoiceProcessingEnabled(false)
         }
         if setupSessionAndEngine(prefix: "resumed") {
+            setStartError(nil)
+            cancelInterruptionRecovery()
             log.log("LOOP: audio resumed")
             resumeListeningOrStandby(reason: "resume audio: \(reason)")
         } else {
             setAudioSuspended(true)
             transition(to: .suspended, reason: "resume audio failed")
+        }
+    }
+
+    // Called on main. Bounded retry while app stays in foreground (e.g. Vocal Shortcuts holds the mic for ~1–2 s after triggering and may never send .ended).
+    private func scheduleInterruptionRecovery(reason: String, attempt: Int = 0) {
+        interruptionRecoveryWork?.cancel()
+        guard attempt < interruptionRecoveryDelays.count else {
+            log.log("LOOP: interruption recovery exhausted (\(reason))")
+            return
+        }
+        let delay = interruptionRecoveryDelays[attempt]
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard self.isRunning(), self.getState() == .suspended, !self.restarting else { return }
+            self.log.log(String(format: "LOOP: interruption recovery #%d after %.1fs (%@)", attempt + 1, delay, reason))
+            self.resumeAudio(reason: "interruption recovery #\(attempt + 1)")
+            if self.isRunning(), self.getState() == .suspended {
+                self.scheduleInterruptionRecovery(reason: reason, attempt: attempt + 1)
+            }
+        }
+        interruptionRecoveryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func cancelInterruptionRecovery() {
+        interruptionRecoveryWork?.cancel()
+        interruptionRecoveryWork = nil
+    }
+
+    func resumeIfSuspended(reason: String) {
+        guard isRunning(), getState() == .suspended else { return }
+        log.log("LOOP: resume requested while suspended (\(reason))")
+        cancelInterruptionRecovery()
+        resumeAudio(reason: reason)
+        if isRunning(), getState() == .suspended {
+            scheduleInterruptionRecovery(reason: reason)
         }
     }
 
@@ -749,20 +789,20 @@ final class VoiceEngine {
             setAudioSuspended(true)
             stopEngineForSuspension()
             transition(to: .suspended, reason: "interruption began")
+            scheduleInterruptionRecovery(reason: "interruption began")
         case .ended:
             let rawOpt = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let opts = AVAudioSession.InterruptionOptions(rawValue: rawOpt)
             let wasSuspended = info[AVAudioSessionInterruptionWasSuspendedKey] as? Bool ?? false
             log.log("LOOP: interruption ended shouldResume=\(opts.contains(.shouldResume)) wasSuspended=\(wasSuspended)")
             guard isRunning() else { return }
-            if wasSuspended {
-                log.log("LOOP: app was suspended by interruption; wait foreground to resume")
-                return
-            }
-            if opts.contains(.shouldResume) {
-                DispatchQueue.main.async { [weak self] in self?.resumeAudio(reason: "interruption ended") }
-            } else {
-                log.log("LOOP: interruption resume not recommended; waiting foreground")
+            cancelInterruptionRecovery()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isRunning() else { return }
+                self.resumeAudio(reason: "interruption ended")
+                if self.isRunning(), self.getState() == .suspended {
+                    self.scheduleInterruptionRecovery(reason: "interruption ended resume failed")
+                }
             }
         @unknown default:
             break
@@ -834,6 +874,7 @@ final class VoiceEngine {
     }
 
     func stop() async {
+        cancelInterruptionRecovery()
         if isPlaybackOnly() && !isRunning() {
             stopSpeech()
             stopPlaybackOnlySession()

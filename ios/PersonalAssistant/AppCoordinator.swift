@@ -268,7 +268,13 @@ final class AppCoordinator: ObservableObject {
     }
 
     func startVoiceIfReady() async {
-        if voiceRunning || isEnrolling { return }
+        if voiceRunning {
+            if voiceState == "suspended" {
+                engine.resumeIfSuspended(reason: "foreground")
+            }
+            return
+        }
+        if isEnrolling { return }
         guard !auth.cookieHeader.isEmpty else { return }
         guard let emb = VoiceprintStore.load() else { return }
         refreshMicState()
