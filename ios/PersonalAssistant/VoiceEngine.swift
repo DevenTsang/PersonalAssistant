@@ -1293,7 +1293,7 @@ final class VoiceEngine {
             self.stopSpeech()
             self.pendingBargeSamples = samples
             self.log.log("BARGE_IN: confirmed (owner PASS) dur=\(String(format: "%.2f", Double(samples.count) / 16000.0))s")
-            transition(to: .listening, reason: "barge-in confirmed")
+            self.transition(to: .listening, reason: "barge-in confirmed")
         }
     }
 
@@ -1996,6 +1996,7 @@ final class VoiceEngine {
             }
         }
     }
+
 }
 
 private struct StreamingSpeechSegmenter {

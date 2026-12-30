@@ -46,7 +46,7 @@ enum ChatHistoryStore {
             }
             sid = latest
         }
-        guard let url = URL(string: base + "/apps/Personal_Assistant/users/\(encoded)/sessions/\(sid)") else {
+        guard let url = URL(string: base + "/apps/Personal_Assistant/users/\(encoded)/sessions/\(sid)?view=compact&limit_turns=50") else {
             log.log("HISTORY: invalid session URL")
             return nil
         }
