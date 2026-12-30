@@ -7,6 +7,9 @@ packages:
   sherpaOnnx:
     url: https://github.com/k2-fsa/sherpa-onnx
     exactVersion: 2.0.4
+  onnxruntimeLibs:
+    url: https://github.com/csukuangfj/onnxruntime-libs
+    exactVersion: 1.28.2
   SwiftStreamingMarkdown:
     url: https://github.com/microsoft/SwiftStreamingMarkdown
     revision: 5f7c04e0558df6146f90d482edb62cb456986bda
@@ -26,6 +29,8 @@ targets:
     dependencies:
       - package: sherpaOnnx
         product: sherpa-onnx
+      - package: onnxruntimeLibs
+        product: onnxruntime-ios
       - package: SwiftStreamingMarkdown
         product: SwiftStreamingMarkdown
       - package: MermaidKit
@@ -71,3 +76,5 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.deven.personalassistant
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: PersonalAssistant/Bridging-Header.h
+        CLANG_CXX_LANGUAGE_STANDARD: "c++17"

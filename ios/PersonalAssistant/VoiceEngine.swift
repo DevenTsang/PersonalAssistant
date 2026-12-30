@@ -124,6 +124,7 @@ final class VoiceEngine {
 
     init(log: AppLog) {
         self.log = log
+        TTSPronunciation.shared.log = log
     }
 
     // MARK: - guarded helpers
@@ -583,6 +584,7 @@ final class VoiceEngine {
             ttsWarmed = true
             ttsQueue.async { [weak self] in
                 guard let self else { return }
+                TTSPronunciation.shared.preload()
                 self.synth.write(self.makeUtterance("你好")) { _ in }
             }
             log.log("TTS: prewarm started")
@@ -1465,19 +1467,15 @@ final class VoiceEngine {
     }
 
     // ttsQueue-only: builds a configured utterance (system voice, tuned prosody, no boundary delays).
-    // Polyphone words are annotated via SSML <phoneme alphabet="pinyin"> (TTSPronunciation); anything not
-    // annotated or rejected by the SSML parser falls back to the plain-text utterance unchanged.
+    // Polyphone characters are normalized to homophone characters (TTSPronunciation) in the spoken text only;
+    // anything not normalized is spoken unchanged.
     private func makeUtterance(_ text: String) -> AVSpeechUtterance {
-        var built: AVSpeechUtterance?
-        if let annotated = TTSPronunciation.shared.ssml(for: text) {
-            if let ssmlUtterance = AVSpeechUtterance(ssmlRepresentation: annotated.ssml) {
-                built = ssmlUtterance
-                log.log("TTS: ssml marks=\(annotated.marks) len=\(text.count) text=\(text.prefix(24))")
-            } else {
-                log.log("TTS: ssml fallback (init nil) marks=\(annotated.marks) text=\(text.prefix(24))")
-            }
+        var spoken = text
+        if let norm = TTSPronunciation.shared.normalized(text) {
+            spoken = norm.text
+            log.log("TTS: g2p marks=\(norm.marks) src=\(norm.src) len=\(text.count) in=\(text.prefix(24)) out=\(spoken.prefix(24))")
         }
-        let u = built ?? AVSpeechUtterance(string: text)
+        let u = AVSpeechUtterance(string: spoken)
         let resolved = resolveSystemVoice()
         let voice = resolved.voice
         if let voice {

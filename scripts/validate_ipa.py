@@ -24,7 +24,15 @@ KWS_FILES = [
 ]
 CAMPP_FILES = ["campplus_zh_en_advanced.onnx"]
 VAD_FILES = ["silero_vad.onnx"]
-PRONUNCIATION_FILES = ["Pronunciation/polyphone.tsv", "Pronunciation/surnames.tsv"]
+PRONUNCIATION_FILES = [
+    "Pronunciation/polyphone.tsv",
+    "Pronunciation/homophones.tsv",
+    "Pronunciation/chars.tsv",
+    "Pronunciation/surnames.tsv",
+    "Pronunciation/g2p_meta.json",
+    "Pronunciation/lexicon.bin.b64",
+    "Pronunciation/g2p.onnx.b64",
+]
 RESERVED_ROOT_DIRS = {"Resources", "__MACOSX"}
 ARM64_CPU_TYPE = 0x0100000C
 FAT_MAGIC = 0xCAFEBABE
