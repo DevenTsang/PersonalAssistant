@@ -44,6 +44,8 @@ final class VoiceEngine {
     private var playbackOnly = false
     private var lastTapAt = Date()
     private var zeroAudioSeconds: Double = 0
+    private var preferBuiltInMic = false
+    private var btInputActive = false
 
     // UI callbacks (invoked on main)
     var onState: ((String) -> Void)?
@@ -81,6 +83,8 @@ final class VoiceEngine {
     // audioQueue-confined
     private var converter: AVAudioConverter?
     private var converterSrcRate: Double = 0
+    private var agcGain: Float = 1.0
+    private var lastAgcLogAt = Date.distantPast
     private var vad: SherpaOnnxVoiceActivityDetectorWrapper?
     private var sampleClock = 0
     private var turnStartSample = 0
@@ -200,6 +204,31 @@ final class VoiceEngine {
 
     private func setPlaybackOnly(_ value: Bool) {
         lock.lock(); playbackOnly = value; lock.unlock()
+    }
+
+    private func isBTInputActive() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return btInputActive
+    }
+
+    private func setBTInputActive(_ value: Bool) {
+        lock.lock(); btInputActive = value; lock.unlock()
+    }
+
+    private func isPreferBuiltInMic() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return preferBuiltInMic
+    }
+
+    func setPreferBuiltInMic(_ enabled: Bool) {
+        lock.lock()
+        let changed = preferBuiltInMic != enabled
+        preferBuiltInMic = enabled
+        lock.unlock()
+        guard changed else { return }
+        log.log("LOOP: prefer phone mic -> \(enabled)")
+        guard isRunning(), !isAudioSuspended() else { return }
+        DispatchQueue.main.async { [weak self] in self?.applyPreferredInput() }
     }
 
     private func cancelChat() {
@@ -648,6 +677,30 @@ final class VoiceEngine {
         }
     }
 
+    private func refreshBTInputActive() {
+        let active = AVAudioSession.sharedInstance().currentRoute.inputs.contains { $0.portType == .bluetoothHFP }
+        setBTInputActive(active)
+    }
+
+    private func applyPreferredInput() {
+        let session = AVAudioSession.sharedInstance()
+        let prefer = isPreferBuiltInMic()
+        let btInputAvailable = session.availableInputs?.contains { $0.portType == .bluetoothHFP } ?? false
+        if prefer && btInputAvailable {
+            guard let builtIn = session.availableInputs?.first(where: { $0.portType == .builtInMic }) else { return }
+            if session.preferredInput?.uid == builtIn.uid { return }
+            do {
+                try session.setPreferredInput(builtIn)
+                log.log("LOOP: prefer phone mic applied -> \(builtIn.portType.rawValue):\(builtIn.portName)")
+            } catch {
+                log.log("LOOP: prefer phone mic set error \(error.localizedDescription)")
+            }
+        } else if session.preferredInput?.portType == .builtInMic {
+            try? session.setPreferredInput(nil)
+            log.log("LOOP: prefer phone mic cleared -> system default")
+        }
+    }
+
     private func setupSessionAndEngine(prefix: String = "started") -> Bool {
         removeEngineObservers()
         let session = AVAudioSession.sharedInstance()
@@ -661,8 +714,20 @@ final class VoiceEngine {
             return false
         }
         setAudioSuspended(false)
+        applyPreferredInput()
+        let inputs = session.currentRoute.inputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
         let outputs = session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
-        log.log("LOOP: route outputs=\(outputs)")
+        log.log("LOOP: route inputs=\(inputs) outputs=\(outputs) inputGain=\(String(format: "%.2f", session.inputGain)) gainSettable=\(session.isInputGainSettable)")
+        refreshBTInputActive()
+        if session.isInputGainSettable {
+            do {
+                try session.setInputGain(1.0)
+                log.log("LOOP: inputGain set 1.0 now=\(String(format: "%.2f", session.inputGain))")
+            } catch {
+                log.log("LOOP: inputGain set error \(error.localizedDescription)")
+            }
+        }
+        audioQueue.async { [weak self] in self?.agcGain = 1.0 }
 
         configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
             guard let self else { return }
@@ -687,7 +752,9 @@ final class VoiceEngine {
         engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
         do {
             try engine.inputNode.setVoiceProcessingEnabled(true)
-            log.log("LOOP: voice processing enabled=\(engine.inputNode.isVoiceProcessingEnabled)")
+            engine.inputNode.isVoiceProcessingAGCEnabled = true
+            engine.inputNode.isVoiceProcessingBypassed = false
+            log.log("LOOP: voice processing enabled=\(engine.inputNode.isVoiceProcessingEnabled) agc=\(engine.inputNode.isVoiceProcessingAGCEnabled) bypassed=\(engine.inputNode.isVoiceProcessingBypassed)")
         } catch {
             log.log("LOOP: setVoiceProcessingEnabled error \(error.localizedDescription)")
         }
@@ -771,6 +838,7 @@ final class VoiceEngine {
         audioQueue.async { [weak self] in
             self?.converter = nil
             self?.converterSrcRate = 0
+            self?.agcGain = 1.0
         }
         if configureTapAndStart(prefix: "restart#\(restartAttempts)") {
             log.log("LOOP: engine restarted, engine.isRunning=\(engine.isRunning)")
@@ -813,8 +881,12 @@ final class VoiceEngine {
         guard let info = note.userInfo,
               let raw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
               let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
-        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
-        log.log("LOOP: route change reason=\(reason.rawValue) outputs=\(outputs)")
+        let session = AVAudioSession.sharedInstance()
+        let inputs = session.currentRoute.inputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+        let outputs = session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+        log.log("LOOP: route change reason=\(reason.rawValue) inputs=\(inputs) outputs=\(outputs)")
+        refreshBTInputActive()
+        applyPreferredInput()
         guard isRunning(), !isAudioSuspended(), getState() != .suspended else { return }
         if reason == .oldDeviceUnavailable || reason == .newDeviceAvailable || reason == .routeConfigurationChange {
             scheduleEngineRestart(reason: "route change \(reason.rawValue)")
@@ -968,7 +1040,10 @@ final class VoiceEngine {
         }
         guard let out = AudioUtil.convert(inBuf, using: conv, to: targetFormat),
               let src = out.floatChannelData?[0] else { return }
-        let samples = Array(UnsafeBufferPointer(start: src, count: Int(out.frameLength)))
+        var samples = Array(UnsafeBufferPointer(start: src, count: Int(out.frameLength)))
+        if isBTInputActive() {
+            applyBTInputAGC(&samples)
+        }
         var maxAbs: Float = 0
         var sumSq: Float = 0
         for v in samples {
@@ -1097,6 +1172,33 @@ final class VoiceEngine {
         for v in samples { sum += v * v }
         let rms = sqrt(sum / Float(max(samples.count, 1)))
         return 20.0 * log10(Double(max(rms, 1e-6)))
+    }
+
+    // audioQueue-confined adaptive pre-gain for quiet Bluetooth HFP mic input (~100 ms blocks).
+    private func applyBTInputAGC(_ samples: inout [Float]) {
+        guard !samples.isEmpty else { return }
+        let rawDb = rmsDb(samples)
+        let maxGain: Float = 3.0
+        let targetDb: Double = -26.0
+        if rawDb > -55.0 {
+            let desired = Float(min(Double(maxGain), max(1.0, pow(10, (targetDb - rawDb) / 20.0))))
+            let alpha: Float = desired > agcGain ? 0.35 : 0.06
+            agcGain += (desired - agcGain) * alpha
+        } else {
+            agcGain += (1.0 - agcGain) * 0.02
+        }
+        let gain = agcGain
+        if gain != 1.0 {
+            for i in samples.indices {
+                samples[i] = max(-1.0, min(1.0, samples[i] * gain))
+            }
+        }
+        let now = Date()
+        if now.timeIntervalSince(lastAgcLogAt) >= 2.0 {
+            lastAgcLogAt = now
+            let outDb = rawDb + 20.0 * log10(Double(gain))
+            log.log(String(format: "AGC: btHFP raw=%.1f dB out=%.1f dB gain=%.2f", rawDb, outDb, gain))
+        }
     }
 
     // MARK: - turn: ASR final -> CAM++ gate -> SSE

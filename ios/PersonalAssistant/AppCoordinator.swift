@@ -37,6 +37,7 @@ final class AppCoordinator: ObservableObject {
         static let resetVoiceprint = "pa.settings.reset_voiceprint"
         static let actionLogout = "pa.settings.action_logout"
         static let logServerEnabled = "pa.log_server_enabled"
+        static let preferPhoneMic = "pa.prefer_phone_mic"
     }
 
     let log: AppLog
@@ -190,6 +191,7 @@ final class AppCoordinator: ObservableObject {
             log.log("SETTINGS: log server -> \(wantLogServer) (from system Settings)")
             setLogServer(wantLogServer)
         }
+        engine.setPreferBuiltInMic(defaults.bool(forKey: SettingsKeys.preferPhoneMic))
     }
 
     private func refreshMicState() {

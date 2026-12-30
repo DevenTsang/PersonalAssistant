@@ -78,15 +78,15 @@
 			<key>Type</key>
 			<string>PSGroupSpecifier</string>
 			<key>Title</key>
-			<string>局域网日志下载</string>
+			<string>麦克风</string>
 		</dict>
 		<dict>
 			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
-			<string>启用日志下载服务</string>
+			<string>蓝牙耳机时使用手机麦克风</string>
 			<key>Key</key>
-			<string>pa.log_server_enabled</string>
+			<string>pa.prefer_phone_mic</string>
 			<key>DefaultValue</key>
 			<false/>
 			<key>TrueValue</key>
@@ -107,6 +107,26 @@
 			<string>人声快捷指令</string>
 			<key>File</key>
 			<string>WakeWords</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>局域网日志下载</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>启用日志下载服务</string>
+			<key>Key</key>
+			<string>pa.log_server_enabled</string>
+			<key>DefaultValue</key>
+			<false/>
+			<key>TrueValue</key>
+			<true/>
+			<key>FalseValue</key>
+			<false/>
 		</dict>
 	</array>
 </dict>
