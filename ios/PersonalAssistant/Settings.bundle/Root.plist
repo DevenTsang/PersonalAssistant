@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>StringsTable</key>
+	<string>Root</string>
+	<key>PreferenceSpecifiers</key>
+	<array>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>机主声纹</string>
+			<key>FooterText</key>
+			<string>声纹仅保存在本机，不上传服务器、不保存音频。首次注册在 Mate 欢迎页完成；打开下方开关并返回 Mate，可删除旧声纹并回到注册页重新朗读。</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>重新注册声纹</string>
+			<key>Key</key>
+			<string>pa.settings.reset_voiceprint</string>
+			<key>DefaultValue</key>
+			<false/>
+			<key>TrueValue</key>
+			<true/>
+			<key>FalseValue</key>
+			<false/>
+			<key>TrueConfirmationPrompt</key>
+			<dict>
+				<key>Type</key>
+				<string>PSConfirmationPrompt</string>
+				<key>Title</key>
+				<string>重新注册声纹</string>
+				<key>Prompt</key>
+				<string>将删除本机已保存的声纹，并回到 Mate 的声纹注册页重新朗读。确定继续？</string>
+				<key>ConfirmText</key>
+				<string>删除并重新注册</string>
+				<key>DenyText</key>
+				<string>取消</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>账号</string>
+			<key>FooterText</key>
+			<string>当前账号：user@mate.local。未登录时在 Mate 欢迎页登录；退出登录会清除本机登录状态与会话，声纹保留。</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>退出登录</string>
+			<key>Key</key>
+			<string>pa.settings.action_logout</string>
+			<key>DefaultValue</key>
+			<false/>
+			<key>TrueValue</key>
+			<true/>
+			<key>FalseValue</key>
+			<false/>
+			<key>TrueConfirmationPrompt</key>
+			<dict>
+				<key>Type</key>
+				<string>PSConfirmationPrompt</string>
+				<key>Title</key>
+				<string>退出登录</string>
+				<key>Prompt</key>
+				<string>将清除本机登录状态和会话，返回 Mate 后需要重新登录。确定继续？</string>
+				<key>ConfirmText</key>
+				<string>退出登录</string>
+				<key>DenyText</key>
+				<string>取消</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>局域网日志下载</string>
+			<key>FooterText</key>
+			<string>开启后需保持 Mate 在前台。电脑与 iPhone 连同一 Wi-Fi，浏览器打开 http://&lt;iPhone IP&gt;:8787/latest 下载最新日志；也可在 Files App：我的 iPhone → Mate → Logs 查看。</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>启用日志下载服务</string>
+			<key>Key</key>
+			<string>pa.log_server_enabled</string>
+			<key>DefaultValue</key>
+			<false/>
+			<key>TrueValue</key>
+			<true/>
+			<key>FalseValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>语音与唤醒</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSChildPaneSpecifier</string>
+			<key>Title</key>
+			<string>后台唤醒（人声快捷指令）</string>
+			<key>File</key>
+			<string>WakeWords</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>口播语音</string>
+			<key>FooterText</key>
+			<string>口播语音跟随系统设置：在 设置 → 辅助功能 → 朗读与阅读 → 声音 → 中文 中选择语音。Siri 音色与个人语音不可用于第三方 App；修改后返回 Mate 即生效。</string>
+		</dict>
+	</array>
+</dict>
+</plist>

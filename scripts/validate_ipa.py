@@ -157,6 +157,31 @@ def validate(ipa_path: str, skip_models: bool, require_kws: bool) -> list[str]:
                     if models_prefix + "vad/" + f not in names:
                         errors.append(f"missing Models/vad/{f}")
 
+        # 4. Settings.bundle (system Settings app page)
+        sb_prefix = prefix + "Settings.bundle/"
+        root_plist = sb_prefix + "Root.plist"
+        if root_plist not in names:
+            errors.append("Settings.bundle/Root.plist missing in app bundle")
+        else:
+            try:
+                sb = plistlib.loads(z.read(root_plist))
+                spec = sb.get("PreferenceSpecifiers")
+                if not isinstance(spec, list) or not spec:
+                    errors.append("Settings.bundle/Root.plist has no PreferenceSpecifiers")
+                else:
+                    for item in spec:
+                        if not isinstance(item, dict):
+                            continue
+                        t = item.get("Type")
+                        if t in ("PSTitleValueSpecifier", "PSMultiValueSpecifier"):
+                            errors.append(f"Settings.bundle/Root.plist uses unstable specifier {t}")
+                        if t == "PSChildPaneSpecifier":
+                            child = item.get("File")
+                            if child and sb_prefix + child + ".plist" not in names:
+                                errors.append(f"Settings.bundle child page missing: {child}.plist")
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"Settings.bundle/Root.plist unreadable: {e}")
+
         if not errors:
             print(f"OK {ipa_path}")
             print(f"  app: {app}")

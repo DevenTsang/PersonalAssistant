@@ -43,9 +43,6 @@ struct MainVoiceView: View {
                 .padding(.bottom, 12)
         }
         .preferredColorScheme(.dark)
-        .sheet(isPresented: $app.showSettings) {
-            SettingsView().environmentObject(app)
-        }
         .onAppear {
             Task { await app.restoreHistoryIfNeeded() }
             Task { await app.startVoiceIfReady() }
@@ -319,22 +316,27 @@ private struct FloatingVoiceButton: View {
                 LongPressGesture(minimumDuration: 0.45, maximumDistance: 24)
                     .onEnded { _ in
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        app.showSettings = true
+                        openSystemSettings()
                     }
                     .exclusively(before: TapGesture().onEnded {
                         toggle()
                     })
             )
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(active ? "语音运行中，轻点停止，长按打开设置" : "语音已停止，轻点开始，长按打开设置")
+            .accessibilityLabel(active ? "语音运行中，轻点停止，长按打开系统设置" : "语音已停止，轻点开始，长按打开系统设置")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction {
                 toggle()
             }
-            .accessibilityAction(named: Text("设置")) {
-                app.showSettings = true
+            .accessibilityAction(named: Text("系统设置")) {
+                openSystemSettings()
             }
         }
+    }
+
+    private func openSystemSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
     }
 
     private func toggle() {

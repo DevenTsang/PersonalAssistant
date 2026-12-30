@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import Combine
 import os
 
 final class AppLog: ObservableObject {
@@ -49,12 +49,6 @@ final class AppLog: ObservableObject {
         }
     }
 
-    func clearMemory() {
-        DispatchQueue.main.async { [weak self] in
-            self?.lines.removeAll()
-        }
-    }
-
     var latestLogURL: URL {
         currentLogURL
     }
@@ -71,43 +65,6 @@ final class AppLog: ObservableObject {
         guard files.count > maxFiles else { return }
         for url in files.dropFirst(maxFiles) {
             try? FileManager.default.removeItem(at: url)
-        }
-    }
-}
-
-typealias ProbeLog = AppLog
-
-struct LogView: View {
-    @ObservedObject var log: AppLog
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("日志 (\(log.lines.count))").font(.headline)
-                Spacer()
-                Button("清空显示") { log.clearMemory() }
-            }
-            ScrollView {
-                ScrollViewReader { proxy in
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(log.lines.enumerated()), id: \.offset) { idx, line in
-                            Text(line)
-                                .font(.system(.caption2, design: .monospaced))
-                                .textSelection(.enabled)
-                                .id(idx)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .onChange(of: log.lines.count) { _, newValue in
-                        if newValue > 0 {
-                            proxy.scrollTo(newValue - 1, anchor: .bottom)
-                        }
-                    }
-                }
-            }
-            .frame(minHeight: 260)
-            .background(Color(.secondarySystemBackground))
-            .cornerRadius(8)
         }
     }
 }

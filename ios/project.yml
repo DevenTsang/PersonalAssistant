@@ -35,7 +35,11 @@ targets:
         excludes:
           - Models
           - AppIcon.icon
+          - Settings.bundle
       - path: PersonalAssistant/Models
+        type: folder
+        buildPhase: resources
+      - path: PersonalAssistant/Settings.bundle
         type: folder
         buildPhase: resources
       - path: PersonalAssistant/AppIcon.icon

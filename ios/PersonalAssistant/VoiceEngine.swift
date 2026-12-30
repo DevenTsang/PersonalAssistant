@@ -117,8 +117,8 @@ final class VoiceEngine {
     private var ttsSynthDoneAll = true
     private var ttsStreamEnded = true
     private var ttsBufferSerial = 0
-    private var cachedZhVoice: AVSpeechSynthesisVoice?
-    private var voiceLogged = false
+    private var lastLoggedVoiceID: String?
+    private var sysDiagLogged = false
     private let ttsRate: Float = 0.48
     private let ttsPitch: Float = 0.96
 
@@ -1331,7 +1331,7 @@ final class VoiceEngine {
 
     // MARK: - TTS on same engine
 
-    private func bestZhVoice() -> AVSpeechSynthesisVoice? {
+    private func fallbackZhVoice() -> AVSpeechSynthesisVoice? {
         let voices = AVSpeechSynthesisVoice.speechVoices()
         return voices.first(where: { $0.language == "zh-CN" && $0.quality == .premium })
             ?? voices.first(where: { $0.language == "zh-CN" && $0.quality == .enhanced })
@@ -1339,19 +1339,26 @@ final class VoiceEngine {
             ?? voices.first(where: { $0.language.hasPrefix("zh") })
     }
 
-    // ttsQueue-only: builds a configured utterance (cached voice, tuned prosody, no boundary delays).
+    // ttsQueue-only: builds a configured utterance (system voice via language API, tuned prosody, no boundary delays).
     private func makeUtterance(_ text: String) -> AVSpeechUtterance {
         let u = AVSpeechUtterance(string: text)
-        if let voice = cachedZhVoice ?? bestZhVoice() ?? AVSpeechSynthesisVoice(language: "zh-CN") {
-            if cachedZhVoice == nil { cachedZhVoice = voice }
-            if !voiceLogged {
-                voiceLogged = true
-                log.log("TTS: voice=\(voice.identifier) quality=\(voice.quality.rawValue) rate=\(ttsRate) pitch=\(ttsPitch)")
+        let sysLang = AVSpeechSynthesisVoice.currentLanguageCode()
+        let requested = sysLang.lowercased().hasPrefix("zh") ? sysLang : "zh-CN"
+        let voice = AVSpeechSynthesisVoice(language: requested) ?? fallbackZhVoice()
+        if let voice {
+            if !sysDiagLogged {
+                sysDiagLogged = true
+                let zhCount = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.lowercased().hasPrefix("zh") }.count
+                log.log("TTS: sysLang=\(sysLang) req=\(requested) zhVoices=\(zhCount)")
+            }
+            if lastLoggedVoiceID != voice.identifier {
+                lastLoggedVoiceID = voice.identifier
+                log.log("TTS: voice=\(voice.identifier) quality=\(voice.quality.rawValue) lang=\(voice.language) req=\(requested) rate=\(ttsRate) pitch=\(ttsPitch)")
             }
             u.voice = voice
-        } else if !voiceLogged {
-            voiceLogged = true
-            log.log("TTS: no zh voice available")
+        } else if lastLoggedVoiceID != "<none>" {
+            lastLoggedVoiceID = "<none>"
+            log.log("TTS: no zh voice available (sysLang=\(sysLang) req=\(requested))")
         }
         u.rate = ttsRate
         u.pitchMultiplier = ttsPitch

@@ -32,6 +32,12 @@ final class AppCoordinator: ObservableObject {
     static let userId = "user@mate.local"
     static let enrollmentPassage = "今天天气不错，我准备去公园散步，看看绿树和花草，听听小鸟唱歌。走累了就在湖边坐一会儿，喝杯热茶，再慢慢走回家，整理今天的笔记。"
 
+    enum SettingsKeys {
+        static let resetVoiceprint = "pa.settings.reset_voiceprint"
+        static let actionLogout = "pa.settings.action_logout"
+        static let logServerEnabled = "pa.log_server_enabled"
+    }
+
     let log: AppLog
     let auth: SessionAuth
     let engine: VoiceEngine
@@ -49,11 +55,9 @@ final class AppCoordinator: ObservableObject {
     @Published var enrollMessage = ""
     @Published var isEnrolling = false
     @Published var showLogin = false
-    @Published var showSettings = false
-    @Published var logServerRunning = false
-    @Published var logServerURL = ""
     @Published var notice = ""
 
+    private var logServerRunning = false
     private var assistantTurnID: UUID?
     private var pendingAssistantText: String?
     private var assistantFlushTask: Task<Void, Never>?
@@ -160,8 +164,30 @@ final class AppCoordinator: ObservableObject {
         refreshAuthState()
         refreshMicState()
         log.log("APP: bootstrap loggedIn=\(isLoggedIn) hasVoiceprint=\(hasVoiceprint) micGranted=\(micGranted) micDenied=\(micDenied)")
-        Task { await startVoiceIfReady() }
-        Task { await restoreHistoryIfNeeded() }
+        Task {
+            await applySystemSettings()
+            await startVoiceIfReady()
+            await restoreHistoryIfNeeded()
+        }
+    }
+
+    func applySystemSettings() async {
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: SettingsKeys.actionLogout) {
+            defaults.set(false, forKey: SettingsKeys.actionLogout)
+            log.log("SETTINGS: logout requested from system Settings")
+            await logout()
+        }
+        if defaults.bool(forKey: SettingsKeys.resetVoiceprint) {
+            defaults.set(false, forKey: SettingsKeys.resetVoiceprint)
+            log.log("SETTINGS: voiceprint reset requested from system Settings")
+            await clearVoiceprint()
+        }
+        let wantLogServer = defaults.bool(forKey: SettingsKeys.logServerEnabled)
+        if wantLogServer != logServerRunning {
+            log.log("SETTINGS: log server -> \(wantLogServer) (from system Settings)")
+            setLogServer(wantLogServer)
+        }
     }
 
     private func refreshMicState() {
@@ -222,9 +248,16 @@ final class AppCoordinator: ObservableObject {
             log.log("APP: scene active")
             refreshMicState()
             startRetryCount = 0
-            Task { await startVoiceIfReady() }
+            Task {
+                await applySystemSettings()
+                await startVoiceIfReady()
+            }
         case .background:
             log.log("APP: scene background")
+            if logServerRunning {
+                log.log("APP: log server stopped on background")
+                setLogServer(false)
+            }
             Task { await stopVoice(reason: "background") }
         default:
             break
@@ -366,30 +399,21 @@ final class AppCoordinator: ObservableObject {
         log.log("APP: logged out")
     }
 
-    func resetSession() {
-        UserDefaults.standard.removeObject(forKey: "pa.session_id")
-        log.log("APP: session reset")
-        notice = "会话已重置，下一轮将新建会话"
-    }
-
     func setLogServer(_ enabled: Bool) {
         if enabled {
             do {
                 try logServer.start()
                 logServerRunning = true
                 let ip = LogHTTPServer.localIPAddress() ?? "127.0.0.1"
-                logServerURL = "http://\(ip):8787/"
-                log.log("APP: log server started \(logServerURL)")
+                log.log("APP: log server started http://\(ip):8787/")
             } catch {
                 logServerRunning = false
-                logServerURL = ""
                 notice = "日志服务启动失败：\(error.localizedDescription)"
                 log.log("APP: log server start error \(error.localizedDescription)")
             }
         } else {
             logServer.stop()
             logServerRunning = false
-            logServerURL = ""
             log.log("APP: log server stopped")
         }
     }

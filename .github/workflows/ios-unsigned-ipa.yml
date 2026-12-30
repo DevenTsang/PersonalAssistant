@@ -101,6 +101,10 @@ jobs:
           rm -rf build/Payload build/PersonalAssistant-unsigned.ipa
           mkdir -p build/Payload
           cp -R "$APP_PATH" build/Payload/
+          BIN="build/Payload/PersonalAssistant.app/PersonalAssistant"
+          ls -lh "$BIN"
+          xcrun strip -x "$BIN"
+          ls -lh "$BIN"
           cd build
           zip -qry PersonalAssistant-unsigned.ipa Payload
           ls -lh PersonalAssistant-unsigned.ipa
