@@ -24,6 +24,7 @@ KWS_FILES = [
 ]
 CAMPP_FILES = ["campplus_zh_en_advanced.onnx"]
 VAD_FILES = ["silero_vad.onnx"]
+PRONUNCIATION_FILES = ["Pronunciation/polyphone.tsv", "Pronunciation/surnames.tsv"]
 RESERVED_ROOT_DIRS = {"Resources", "__MACOSX"}
 ARM64_CPU_TYPE = 0x0100000C
 FAT_MAGIC = 0xCAFEBABE
@@ -156,6 +157,11 @@ def validate(ipa_path: str, skip_models: bool, require_kws: bool) -> list[str]:
                 for f in VAD_FILES:
                     if models_prefix + "vad/" + f not in names:
                         errors.append(f"missing Models/vad/{f}")
+
+        # 3b. TTS pronunciation lexicon
+        for f in PRONUNCIATION_FILES:
+            if prefix + f not in names:
+                errors.append(f"missing {f}")
 
         # 4. Settings.bundle (system Settings app page)
         sb_prefix = prefix + "Settings.bundle/"

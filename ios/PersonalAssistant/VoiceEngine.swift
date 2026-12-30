@@ -1455,12 +1455,6 @@ final class VoiceEngine {
         return (fb, "fallback", requested, diag)
     }
 
-    // TTS probe only (M1.7.3): read-only snapshot of the production voice/prosody; call only while the voice engine is stopped.
-    func probeVoiceConfig() -> (voice: AVSpeechSynthesisVoice?, source: String, requested: String, diag: String, rate: Float, pitch: Float) {
-        let r = resolveSystemVoice()
-        return (r.voice, r.source, r.requested, r.diag, ttsRate, ttsPitch)
-    }
-
     private static func diagString(sysLang: String, requested: String, prefSource: String, prefIds: [String], candidates: [String], chosen: AVSpeechSynthesisVoice?, source: String) -> String {
         let langVoices = candidates.compactMap { lang -> String? in
             guard let v = AVSpeechSynthesisVoice(language: lang) else { return nil }
@@ -1471,8 +1465,19 @@ final class VoiceEngine {
     }
 
     // ttsQueue-only: builds a configured utterance (system voice, tuned prosody, no boundary delays).
+    // Polyphone words are annotated via SSML <phoneme alphabet="pinyin"> (TTSPronunciation); anything not
+    // annotated or rejected by the SSML parser falls back to the plain-text utterance unchanged.
     private func makeUtterance(_ text: String) -> AVSpeechUtterance {
-        let u = AVSpeechUtterance(string: text)
+        var built: AVSpeechUtterance?
+        if let annotated = TTSPronunciation.shared.ssml(for: text) {
+            if let ssmlUtterance = AVSpeechUtterance(ssmlRepresentation: annotated.ssml) {
+                built = ssmlUtterance
+                log.log("TTS: ssml marks=\(annotated.marks) len=\(text.count) text=\(text.prefix(24))")
+            } else {
+                log.log("TTS: ssml fallback (init nil) marks=\(annotated.marks) text=\(text.prefix(24))")
+            }
+        }
+        let u = built ?? AVSpeechUtterance(string: text)
         let resolved = resolveSystemVoice()
         let voice = resolved.voice
         if let voice {

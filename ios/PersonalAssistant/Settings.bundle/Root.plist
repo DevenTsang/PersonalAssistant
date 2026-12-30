@@ -120,28 +120,6 @@
 			<key>FooterText</key>
 			<string>口播语音跟随系统设置：在 设置 → 辅助功能 → 朗读与阅读 → 声音 → 中文 中选择语音。Siri 音色与个人语音不可用于第三方 App；修改后返回 Mate 即生效。</string>
 		</dict>
-		<dict>
-			<key>Type</key>
-			<string>PSGroupSpecifier</string>
-			<key>Title</key>
-			<string>诊断</string>
-			<key>FooterText</key>
-			<string>「TTS 注音探针」打开并返回 Mate 后，将依次口播 6 条带编号的测试句（约 30 秒），用于验证系统中文语音是否支持 SSML 注音；结果写入日志，请同时开启局域网日志下载。</string>
-		</dict>
-		<dict>
-			<key>Type</key>
-			<string>PSToggleSwitchSpecifier</string>
-			<key>Title</key>
-			<string>TTS 注音探针</string>
-			<key>Key</key>
-			<string>pa.settings.action_tts_probe</string>
-			<key>DefaultValue</key>
-			<false/>
-			<key>TrueValue</key>
-			<true/>
-			<key>FalseValue</key>
-			<false/>
-		</dict>
 	</array>
 </dict>
 </plist>

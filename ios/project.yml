@@ -36,7 +36,11 @@ targets:
           - Models
           - AppIcon.icon
           - Settings.bundle
+          - Pronunciation
       - path: PersonalAssistant/Models
+        type: folder
+        buildPhase: resources
+      - path: PersonalAssistant/Pronunciation
         type: folder
         buildPhase: resources
       - path: PersonalAssistant/Settings.bundle
