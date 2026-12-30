@@ -28,6 +28,7 @@ final class VoiceEngine {
     private let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1)!
     private let audioQueue = DispatchQueue(label: "pa.voice.audioQueue")
     private let ttsQueue = DispatchQueue(label: "pa.voice.ttsQueue")
+    private let bargeQueue = DispatchQueue(label: "pa.voice.bargeQueue")
     private let lock = NSLock()
     private let asrLock = NSLock()
 
@@ -93,14 +94,29 @@ final class VoiceEngine {
     private var lastBargeLog = Date.distantPast
     private var lastLevelAt = Date.distantPast
     private var bargeSpeechMs = 0
+    private var speakingNoiseFloorDb: Double?
+    private var speakingRing: [Float] = []
+    private var bargeConfirming = false
+    private var bargeAwaitingResult = false
+    private var bargeCandidate: [Float] = []
+    private var bargeTriggerAt = Date.distantPast
+    private var bargeConfirmSilenceMs = 0
+    private var bargeCooldownUntil = Date.distantPast
+    private var bargeToken = 0
+    private var pendingBargeSamples: [Float] = []
     private var enrollBuffer: [Float] = []
     private var enrollSpeechSeen = false
     private var enrollLastSpeechAt = Date.distantPast
     private var enrollSilenceDone = false
     private var asrFedChunks = 0
     private let bargeInStartGate: TimeInterval = 0.4
-    private let bargeInSustainedMs = 250
-    private let bargeInDbThreshold: Double = -40.0
+    private let bargeInSustainedMs = 300
+    private let bargeEnergyMarginDb: Double = 12.0
+    private let bargeRingSeconds: Double = 0.4
+    private let bargeConfirmTargetSamples = 12800
+    private let bargeConfirmMaxWait: TimeInterval = 0.45
+    private let bargeRejectCooldown: TimeInterval = 1.5
+    private let bargeOwnerThreshold: Float = 0.55
     private let spkThreshold: Float = 0.55
 
     // ASR (asrLock guarded arrays; analyzer objects main/start-stop)
@@ -123,6 +139,8 @@ final class VoiceEngine {
     private var ttsSynthDoneAll = true
     private var ttsStreamEnded = true
     private var ttsBufferSerial = 0
+    private var ttsPaused = false
+    private var ttsPauseToken = 0
     private var lastLoggedVoiceID: String?
     private var sysDiagLogged = false
     private let ttsRate: Float = 0.48
@@ -250,8 +268,10 @@ final class VoiceEngine {
     private func onStateChangedOnAudioQueue(new: LoopState) {
         switch new {
         case .listening:
+            let pending = pendingBargeSamples
+            clearBargeState()
             resetVAD()
-            turnStartSample = sampleClock
+            turnStartSample = sampleClock - pending.count
             asrFedChunks = 0
             asrLock.lock()
             asrVolatile = ""
@@ -259,16 +279,36 @@ final class VoiceEngine {
             let baseline = turnFinalBaseline
             asrLock.unlock()
             log.log("LOOP: listening turnStartSample=\(turnStartSample) asrBaseline=\(baseline)")
+            if !pending.isEmpty {
+                log.log(String(format: "BARGE: refeed %.2fs candidate into ASR/VAD", Double(pending.count) / 16000.0))
+                feedASR(pending, startIndex: turnStartSample)
+                feedVADListening(pending)
+            }
         case .idle:
+            clearBargeState()
             resetVAD()
         case .speaking:
+            clearBargeState()
             resetVAD()
             speakingStart = Date()
-            bargeSpeechMs = 0
             lastBargeLog = Date.distantPast
+            speakingNoiseFloorDb = nil
+            speakingRing = []
         case .stopped, .enrolling, .finalizing, .thinking, .suspended:
+            clearBargeState()
             resetVAD()
         }
+    }
+
+    private func clearBargeState() {
+        bargeConfirming = false
+        bargeAwaitingResult = false
+        bargeCandidate = []
+        bargeConfirmSilenceMs = 0
+        bargeSpeechMs = 0
+        speakingRing = []
+        pendingBargeSamples = []
+        bargeToken += 1
     }
 
     private func resetVAD() {
@@ -1139,6 +1179,16 @@ final class VoiceEngine {
     private func feedVADSpeaking(_ samples: [Float]) {
         let db = rmsDb(samples)
         guard let vad else { return }
+        let now = Date()
+        let elapsed = now.timeIntervalSince(speakingStart)
+
+        speakingRing.append(contentsOf: samples)
+        let ringCap = Int(bargeRingSeconds * 16000)
+        if speakingRing.count > ringCap {
+            speakingRing.removeFirst(speakingRing.count - ringCap)
+        }
+
+        var anySpeech = false
         var idx = 0
         while idx < samples.count {
             let end = min(idx + 512, samples.count)
@@ -1146,6 +1196,7 @@ final class VoiceEngine {
             vad.acceptWaveform(samples: window)
             if vad.isSpeechDetected() {
                 bargeSpeechMs += 32
+                anySpeech = true
             } else {
                 bargeSpeechMs = 0
             }
@@ -1154,16 +1205,140 @@ final class VoiceEngine {
             }
             idx = end
         }
-        let now = Date()
-        let elapsed = now.timeIntervalSince(speakingStart)
+
+        if !bargeConfirming && !anySpeech {
+            let clamped = min(-28.0, max(-45.0, db))
+            if let floor = speakingNoiseFloorDb {
+                speakingNoiseFloorDb = floor + (clamped - floor) * (clamped < floor ? 0.15 : 0.04)
+            } else {
+                speakingNoiseFloorDb = clamped
+            }
+        }
+        let floorDb = speakingNoiseFloorDb ?? -45.0
+        let thresholdDb = floorDb + bargeEnergyMarginDb
+
         if now.timeIntervalSince(lastBargeLog) >= 0.5 {
             lastBargeLog = now
-            log.log(String(format: "BARGE: playing in=%.1f dB speechMs=%d elapsed=%.2fs", db, bargeSpeechMs, elapsed))
+            log.log(String(format: "BARGE: playing in=%.1f dB floor=%.1f thr=%.1f vadMs=%d elapsed=%.2fs", db, floorDb, thresholdDb, bargeSpeechMs, elapsed))
         }
-        if elapsed >= bargeInStartGate && bargeSpeechMs >= bargeInSustainedMs && db >= bargeInDbThreshold {
-            log.log(String(format: "BARGE_IN: triggered in=%.1f dB speechMs=%d elapsed=%.2fs", db, bargeSpeechMs, elapsed))
-            transition(to: .listening, reason: "barge-in")
-            Task { [weak self] in await self?.handleBargeIn() }
+
+        if bargeConfirming {
+            bargeCandidate.append(contentsOf: samples)
+            if anySpeech {
+                bargeConfirmSilenceMs = 0
+            } else {
+                bargeConfirmSilenceMs += Int(Double(samples.count) / 16000.0 * 1000)
+            }
+            let cand = bargeCandidate
+            let waited = now.timeIntervalSince(bargeTriggerAt)
+            let silentAbort = bargeConfirmSilenceMs >= 250 && cand.count < bargeConfirmTargetSamples
+            if !bargeAwaitingResult, (cand.count >= bargeConfirmTargetSamples || waited >= bargeConfirmMaxWait || silentAbort) {
+                bargeAwaitingResult = true
+                finishBargeConfirm(token: bargeToken, samples: cand, window: silentAbort ? "silence" : "window")
+            }
+            return
+        }
+
+        guard elapsed >= bargeInStartGate,
+              bargeSpeechMs >= bargeInSustainedMs,
+              db >= thresholdDb,
+              now >= bargeCooldownUntil else { return }
+        bargeConfirming = true
+        bargeAwaitingResult = false
+        bargeToken += 1
+        bargeTriggerAt = now
+        bargeConfirmSilenceMs = 0
+        bargeCandidate = speakingRing
+        log.log(String(format: "BARGE_CAND: in=%.1f dB floor=%.1f thr=%.1f vadMs=%d elapsed=%.2fs prefill=%.2fs", db, floorDb, thresholdDb, bargeSpeechMs, elapsed, Double(bargeCandidate.count) / 16000.0))
+        pauseTTSForBargeConfirm(token: bargeToken)
+    }
+
+    // audioQueue -> bargeQueue: CAM++ owner verification on the candidate segment.
+    private func finishBargeConfirm(token: Int, samples: [Float], window: String) {
+        let cand = samples
+        bargeQueue.async { [weak self] in
+            guard let self else { return }
+            let dur = Double(cand.count) / 16000.0
+            guard let owner = self.getOwnerEmbedding() else {
+                self.log.log(String(format: "BARGE_CONFIRM: dur=%.2fs window=%@ -> REJECT reason=no owner", dur, window))
+                self.rejectBargeConfirm(token: token)
+                return
+            }
+            let emb = self.computeEmbedding(cand)
+            guard !emb.isEmpty else {
+                self.log.log(String(format: "BARGE_CONFIRM: dur=%.2fs window=%@ -> REJECT reason=empty embedding", dur, window))
+                self.rejectBargeConfirm(token: token)
+                return
+            }
+            let score = AudioUtil.cosineSimilarity(owner, emb)
+            let pass = score >= self.bargeOwnerThreshold
+            self.log.log(String(format: "BARGE_CONFIRM: dur=%.2fs window=%@ score=%.3f threshold=%.2f -> %@", dur, window, score, self.bargeOwnerThreshold, pass ? "PASS" : "REJECT"))
+            if pass {
+                self.commitBargeIn(token: token, samples: cand)
+            } else {
+                self.rejectBargeConfirm(token: token)
+            }
+        }
+    }
+
+    private func commitBargeIn(token: Int, samples: [Float]) {
+        audioQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.bargeConfirming, self.bargeToken == token, self.getState() == .speaking else {
+                self.log.log("BARGE: confirm PASS discarded state=\(self.getState().rawValue)")
+                return
+            }
+            self.bargeConfirming = false
+            self.cancelChat()
+            self.stopSpeech()
+            self.pendingBargeSamples = samples
+            self.log.log("BARGE_IN: confirmed (owner PASS) dur=\(String(format: "%.2f", Double(samples.count) / 16000.0))s")
+            transition(to: .listening, reason: "barge-in confirmed")
+        }
+    }
+
+    private func rejectBargeConfirm(token: Int) {
+        audioQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.bargeConfirming, self.bargeToken == token else { return }
+            self.bargeConfirming = false
+            self.bargeAwaitingResult = false
+            self.bargeCandidate = []
+            self.bargeConfirmSilenceMs = 0
+            self.bargeSpeechMs = 0
+            self.bargeCooldownUntil = Date().addingTimeInterval(self.bargeRejectCooldown)
+        }
+        resumeTTSAfterBargeReject(token: token)
+    }
+
+    // ttsQueue: pause without dropping scheduled buffers or cancelling SSE.
+    private func pauseTTSForBargeConfirm(token: Int) {
+        ttsQueue.async { [weak self] in
+            guard let self else { return }
+            let gen = self.getActiveTTSGen()
+            guard gen != 0, !self.isPlaybackOnly(), !self.ttsPaused else { return }
+            self.ttsPaused = true
+            self.ttsPauseToken = token
+            if self.engine.isRunning {
+                self.player.pause()
+            }
+            self.log.log("TTS: paused for barge-in confirm gen=\(gen) token=\(token)")
+        }
+    }
+
+    private func resumeTTSAfterBargeReject(token: Int) {
+        ttsQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.ttsPaused, self.ttsPauseToken == token else { return }
+            self.ttsPaused = false
+            self.ttsPauseToken = 0
+            let gen = self.getActiveTTSGen()
+            guard gen != 0 else { return }
+            if self.engine.isRunning {
+                self.player.play()
+            }
+            self.log.log("BARGE_RESUME: TTS resumed gen=\(gen) state=\(self.getState().rawValue)")
+            self.checkPlaybackFinished(gen: gen)
         }
     }
 
@@ -1656,6 +1831,8 @@ final class VoiceEngine {
             self.ttsOutstanding = 0
             self.ttsSynthDoneAll = false
             self.ttsStreamEnded = false
+            self.ttsPaused = false
+            self.ttsPauseToken = 0
             self.ttsBufferSerial += 1
             self.startNextChunk(gen: gen)
         }
@@ -1762,7 +1939,7 @@ final class VoiceEngine {
         let playbackOnly = isPlaybackOnly()
         let node = playbackOnly ? playbackPlayer : player
         let isEngineRunning = playbackOnly ? playbackEngine.isRunning : engine.isRunning
-        if isEngineRunning {
+        if isEngineRunning && !ttsPaused {
             node.play()
         }
         ttsOutstanding += 1
@@ -1780,6 +1957,7 @@ final class VoiceEngine {
 
     private func checkPlaybackFinished(gen: Int) {
         guard getActiveTTSGen() == gen else { return }
+        guard !ttsPaused else { return }
         guard ttsStreamEnded, ttsSynthDoneAll, ttsOutstanding == 0 else { return }
         log.log("TTS: playback finished")
         let wasPlaybackOnly = isPlaybackOnly()
@@ -1806,6 +1984,8 @@ final class VoiceEngine {
             self.ttsOutstanding = 0
             self.ttsSynthDoneAll = true
             self.ttsStreamEnded = true
+            self.ttsPaused = false
+            self.ttsPauseToken = 0
             self.ttsBufferSerial += 1
             if active {
                 _ = self.synth.stopSpeaking(at: .immediate)
@@ -1815,12 +1995,6 @@ final class VoiceEngine {
                 }
             }
         }
-    }
-
-    private func handleBargeIn() async {
-        cancelChat()
-        stopSpeech()
-        log.log("LOOP: barge-in handled (TTS/SSE stopped, listening for new command)")
     }
 }
 
