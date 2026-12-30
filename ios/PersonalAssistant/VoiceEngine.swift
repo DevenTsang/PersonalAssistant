@@ -116,6 +116,7 @@ final class VoiceEngine {
     private var ttsOutstanding = 0
     private var ttsSynthDoneAll = true
     private var ttsStreamEnded = true
+    private var ttsBufferSerial = 0
     private var cachedZhVoice: AVSpeechSynthesisVoice?
     private var voiceLogged = false
     private let ttsRate: Float = 0.48
@@ -1373,6 +1374,7 @@ final class VoiceEngine {
             self.ttsOutstanding = 0
             self.ttsSynthDoneAll = false
             self.ttsStreamEnded = false
+            self.ttsBufferSerial += 1
             self.startNextChunk(gen: gen)
         }
         return gen
@@ -1406,13 +1408,33 @@ final class VoiceEngine {
             checkPlaybackFinished(gen: gen)
             return
         }
-        let chunk = ttsChunks[ttsIndex]
-        ttsIndex += 1
+        let pending = Array(ttsChunks[ttsIndex...])
+        ttsIndex = ttsChunks.count
+        let chunk = Self.joinSpeechChunks(pending)
+        ttsBufferSerial += 1
+        log.log("TTS: utterance len=\(chunk.count) n=\(pending.count) prefix=\(chunk.prefix(32))")
         let u = makeUtterance(chunk)
         synth.write(u) { [weak self] buffer in
             guard let self, let pcm = buffer as? AVAudioPCMBuffer else { return }
             self.ttsQueue.async { self.onTTSBuffer(pcm, gen: gen) }
         }
+    }
+
+    private static let speechTerminalChars: Set<Character> = ["。", "！", "？", "!", "?", ".", "…", "”", "’", "」", "』", "）", ")", "】", "》", "〉", "\"", "'"]
+
+    // Merge all complete sentences that have arrived into one utterance so the synthesizer
+    // renders natural inter-sentence prosody instead of an utterance boundary gap.
+    private static func joinSpeechChunks(_ chunks: [String]) -> String {
+        guard let first = chunks.first else { return "" }
+        var result = first
+        for next in chunks.dropFirst() {
+            if let last = result.last, speechTerminalChars.contains(last) {
+                result += next
+            } else {
+                result += "\n" + next
+            }
+        }
+        return result
     }
 
     private func convertTTSBuffer(_ pcm: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
@@ -1441,8 +1463,14 @@ final class VoiceEngine {
 
     private func onTTSBuffer(_ pcm: AVAudioPCMBuffer, gen: Int) {
         guard getActiveTTSGen() == gen else { return }
+        ttsBufferSerial += 1
         if pcm.frameLength == 0 {
-            startNextChunk(gen: gen)
+            // 长文本 write 在内部 chunk 边界也可能给空 buffer：静默 60 ms 无后续非空 buffer 才视为本次合成结束。
+            let serial = ttsBufferSerial
+            ttsQueue.asyncAfter(deadline: .now() + .milliseconds(60)) { [weak self] in
+                guard let self, self.getActiveTTSGen() == gen, self.ttsBufferSerial == serial else { return }
+                self.startNextChunk(gen: gen)
+            }
             return
         }
         guard let out = convertTTSBuffer(pcm) else {
@@ -1496,6 +1524,7 @@ final class VoiceEngine {
             self.ttsOutstanding = 0
             self.ttsSynthDoneAll = true
             self.ttsStreamEnded = true
+            self.ttsBufferSerial += 1
             if active {
                 _ = self.synth.stopSpeaking(at: .immediate)
                 self.player.stop()
@@ -1521,31 +1550,38 @@ private struct StreamingSpeechSegmenter {
     private var lineMode: LineMode = .unknown
     private var dropLine = false
     private var sentence = ""
-    private var pendingSeparator: Character?
-    private var firstChunk = true
+    private var pendingEnd = false
+    private var pendingDot = false
 
     init(fencesEnabled: Bool = true) {
         self.fencesEnabled = fencesEnabled
     }
 
-    private static let strong: Set<Character> = ["。", "！", "？", "；", "!", "?", ";"]
-    private static let weak: Set<Character> = ["，", "、", "：", ",", ":"]
-    private static let unitSuffix: Set<Character> = ["万", "亿", "千", "百", "十", "元", "圆", "%", "‰", "个", "人", "年", "月", "日", "天", "倍", "成", "度", "秒", "分", "时", "件", "次", "点", "位", "家", "条", "项", "名", "张", "台", "辆"]
-    // First chunk stays short for low time-to-first-audio; later chunks end only at strong punctuation.
-    // Hard cuts mid-sentence reset utterance prosody and insert an unnatural pause, so they are a last resort.
-    private let firstChunkLimit = 15
-    private let firstChunkAbsoluteLimit = 48
-    private let firstChunkWeakMin = 6
-    private let chunkSoftLimit = 64
-    private let chunkAbsoluteLimit = 80
-    private let minBacktrackLength = 12
+    // 只有句末点号（GB/T 15834-2011：。？！）与段落换行切分 utterance；句内点号（，、；：——……）由合成器在同一 utterance 内停顿，不切分、无任何长度限制。
+    private static let sentenceEnd: Set<Character> = ["。", "！", "？", "!", "?"]
+    // 紧随句末标点的叠用标点、右引号/右括号，归入本句。
+    private static let sentenceTail: Set<Character> = ["。", "！", "？", "!", "?", ".", "…", "”", "’", "」", "』", "）", ")", "】", "》", "〉", "\"", "'"]
 
     mutating func feed(_ delta: String) -> [String] {
         var out: [String] = []
         for ch in delta {
-            if let sep = pendingSeparator {
-                pendingSeparator = nil
-                if !ch.isNumber, resolvedSeparatorFlushes(sep) {
+            if pendingEnd {
+                if Self.sentenceTail.contains(ch) {
+                    sentence.append(ch)
+                    continue
+                }
+                out.append(contentsOf: flush())
+            }
+            if pendingDot {
+                pendingDot = false
+                let prevIsNumber = sentence.last?.isNumber ?? false
+                sentence.append(".")
+                if !prevIsNumber, !ch.isNumber {
+                    pendingEnd = true
+                    if Self.sentenceTail.contains(ch) {
+                        sentence.append(ch)
+                        continue
+                    }
                     out.append(contentsOf: flush())
                 }
             }
@@ -1556,25 +1592,13 @@ private struct StreamingSpeechSegmenter {
             lineRaw.append(ch)
             classifyLineIfNeeded()
             guard !inFence, !dropLine, lineMode == .normal else { continue }
-            if (ch == "." || ch == ","), sentence.last?.isNumber == true {
-                // Digit-adjacent ASCII separator: decimal/thousands separator if followed by a digit, boundary otherwise.
+            if ch == "." {
+                pendingDot = true
+            } else if Self.sentenceEnd.contains(ch) {
                 sentence.append(ch)
-                pendingSeparator = ch
-                continue
-            }
-            sentence.append(ch)
-            if Self.strong.contains(ch) {
-                out.append(contentsOf: flush())
-            } else if Self.weak.contains(ch) {
-                if firstChunk, sentence.count >= firstChunkWeakMin {
-                    out.append(contentsOf: flush())
-                }
-            } else if firstChunk {
-                if sentence.count >= firstChunkLimit, !isNumericTail() || sentence.count >= firstChunkAbsoluteLimit {
-                    out.append(contentsOf: flushHardCut())
-                }
-            } else if sentence.count >= chunkSoftLimit, !isNumericTail() || sentence.count >= chunkAbsoluteLimit {
-                out.append(contentsOf: flushSoftBoundary())
+                pendingEnd = true
+            } else {
+                sentence.append(ch)
             }
         }
         return out
@@ -1584,7 +1608,6 @@ private struct StreamingSpeechSegmenter {
         var out: [String] = []
         finishLine(&out)
         out.append(contentsOf: flush())
-        pendingSeparator = nil
         return out
     }
 
@@ -1619,12 +1642,14 @@ private struct StreamingSpeechSegmenter {
         if isFence {
             inFence.toggle()
             sentence = ""
-            pendingSeparator = nil
+            pendingEnd = false
+            pendingDot = false
         } else if !inFence && !dropLine {
             out.append(contentsOf: flush())
         } else if dropLine && !inFence {
             sentence = ""
-            pendingSeparator = nil
+            pendingEnd = false
+            pendingDot = false
         }
         lineRaw = ""
         lineMode = .unknown
@@ -1632,9 +1657,14 @@ private struct StreamingSpeechSegmenter {
     }
 
     private mutating func flush() -> [String] {
+        if pendingDot {
+            pendingDot = false
+            sentence.append(".")
+            if sentence.dropLast().last?.isNumber != true { pendingEnd = true }
+        }
         let raw = sentence
         sentence = ""
-        pendingSeparator = nil
+        pendingEnd = false
         return emit(raw)
     }
 
@@ -1643,57 +1673,7 @@ private struct StreamingSpeechSegmenter {
         guard !trimmed.isEmpty else { return [] }
         let cleaned = Self.clean(trimmed)
         guard !cleaned.isEmpty, cleaned.contains(where: { $0.isLetter || $0.isNumber }) else { return [] }
-        firstChunk = false
         return [cleaned]
-    }
-
-    private func resolvedSeparatorFlushes(_ sep: Character) -> Bool {
-        if sep == "." { return true }
-        return firstChunk && sentence.count >= firstChunkWeakMin
-    }
-
-    private func isNumericTail() -> Bool {
-        guard let last = sentence.last else { return false }
-        return last.isNumber || last == "." || last == "," || Self.unitSuffix.contains(last)
-    }
-
-    // Hard cut with no punctuation available: append a comma so the synthesizer keeps clause intonation
-    // instead of falling into sentence-final prosody mid-sentence (affects spoken audio only).
-    private mutating func flushHardCut() -> [String] {
-        var raw = sentence
-        if let last = raw.last, last != ".", !Self.strong.contains(last), !Self.weak.contains(last) {
-            raw.append("，")
-        }
-        sentence = ""
-        pendingSeparator = nil
-        return emit(raw)
-    }
-
-    // At the soft limit prefer the last clause boundary; keep the remainder for the next chunk.
-    private mutating func flushSoftBoundary() -> [String] {
-        if let idx = lastWeakBoundaryIndex() {
-            let head = String(sentence[...idx])
-            sentence = String(sentence[sentence.index(after: idx)...])
-            pendingSeparator = nil
-            return emit(head)
-        }
-        return flushHardCut()
-    }
-
-    private func lastWeakBoundaryIndex() -> String.Index? {
-        var idx = sentence.endIndex
-        while idx > sentence.startIndex {
-            idx = sentence.index(before: idx)
-            guard Self.weak.contains(sentence[idx]) else { continue }
-            let offset = sentence.distance(from: sentence.startIndex, to: idx)
-            guard offset >= minBacktrackLength else { return nil }
-            let prev = idx > sentence.startIndex ? sentence[sentence.index(before: idx)] : nil
-            let nextIdx = sentence.index(after: idx)
-            let next = nextIdx < sentence.endIndex ? sentence[nextIdx] : nil
-            if (sentence[idx] == "," || sentence[idx] == "."), prev?.isNumber == true, next?.isNumber == true { continue }
-            return idx
-        }
-        return nil
     }
 
     private static func clean(_ text: String) -> String {
