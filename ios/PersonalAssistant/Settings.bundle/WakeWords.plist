@@ -5,7 +5,7 @@
 	<key>StringsTable</key>
 	<string>WakeWords</string>
 	<key>Title</key>
-	<string>后台唤醒（人声快捷指令）</string>
+	<string>后台唤醒</string>
 	<key>PreferenceSpecifiers</key>
 	<array>
 		<dict>
@@ -14,30 +14,20 @@
 			<key>Title</key>
 			<string>唤醒词</string>
 			<key>FooterText</key>
-			<string>你好小May（读作“你好小梅”）：对应动作「你好小May」。
-小May小May（读作“小梅小梅”）：对应动作「小May小May」，重复短语识别更稳。
-锁屏或任意界面说出任一唤醒词，即可打开 Mate 并自动聆听。</string>
+			<string>你好小May（读作“你好小梅”）、小May小May（读作“小梅小梅”）：锁屏或任意界面说出，即可打开 Mate 并自动开始聆听。</string>
 		</dict>
 		<dict>
 			<key>Type</key>
 			<string>PSGroupSpecifier</string>
 			<key>Title</key>
-			<string>配置步骤（路径 A：App 动作）</string>
+			<string>配置步骤</string>
 			<key>FooterText</key>
-			<string>1. iPhone 设置 → 辅助功能 → 往下滑到“语音”分组 → 人声快捷指令
-2. 首次点“设置”→继续；已配置过点“添加操作”→继续
-3. 在“选取操作”页进入「App/应用」（或搜索 Mate）→ 选择 Mate
-4. 分别选择「你好小May」「小May小May」（添加两次），输入对应短语并按提示各朗读 3 次
-5. 锁屏或任意界面说“你好小May”或“小May小May”，即可打开 Mate 并自动聆听
-若在“选取操作”里看不到 Mate：先打开一次「快捷指令」App 搜索 Mate 确认动作已被系统索引，仍看不到请用路径 B。</string>
-		</dict>
-		<dict>
-			<key>Type</key>
-			<string>PSGroupSpecifier</string>
-			<key>Title</key>
-			<string>配置步骤（路径 B：系统「打开 App」兜底）</string>
-			<key>FooterText</key>
-			<string>不依赖 App Intents 索引：人声快捷指令 → 添加操作 → 继续 → 选择系统「打开 App（打开应用）」→ 选择 Mate → 短语输入「你好小May」并朗读 3 次；再次添加同样选择 Mate，短语输入「小May小May」。Mate 打开后会自动进入聆听，唤醒效果等价。</string>
+			<string>1. 设置 → 无障碍 → 人声快捷指令
+2. 轻点「添加操作」，再轻点「继续」
+3. 在「选取操作」页搜索并选择系统「打开 App」，App 选择 Mate
+4. 输入短语「你好小May」，按提示朗读 3 次
+5. 再次轻点「添加操作」→「继续」，同样选择「打开 App」→ Mate，短语输入「小May小May」并朗读 3 次
+若「选取操作」中没有「打开 App」，改选「Siri 请求」并输入「打开 Mate」。</string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -45,7 +35,7 @@
 			<key>Title</key>
 			<string>说明</string>
 			<key>FooterText</key>
-			<string>人声快捷指令由系统设置管理，App 内不能自动开启或修改短语。开启后状态栏会显示麦克风使用图标。</string>
+			<string>Mate 打开后自动开始聆听，无需在「选取操作」中查找 Mate 的动作。人声快捷指令由系统管理，Mate 内无法开启或修改；启用后状态栏会显示麦克风图标。</string>
 		</dict>
 	</array>
 </dict>

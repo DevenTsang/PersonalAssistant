@@ -11,8 +11,6 @@
 			<string>PSGroupSpecifier</string>
 			<key>Title</key>
 			<string>机主声纹</string>
-			<key>FooterText</key>
-			<string>声纹仅保存在本机，不上传服务器、不保存音频。首次注册在 Mate 欢迎页完成；打开下方开关并返回 Mate，可删除旧声纹并回到注册页重新朗读。</string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -47,7 +45,7 @@
 			<key>Title</key>
 			<string>账号</string>
 			<key>FooterText</key>
-			<string>当前账号：user@mate.local。未登录时在 Mate 欢迎页登录；退出登录会清除本机登录状态与会话，声纹保留。</string>
+			<string>当前账号：user@mate.local</string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -81,8 +79,6 @@
 			<string>PSGroupSpecifier</string>
 			<key>Title</key>
 			<string>局域网日志下载</string>
-			<key>FooterText</key>
-			<string>开启后需保持 Mate 在前台。电脑与 iPhone 连同一 Wi-Fi，浏览器打开 http://&lt;iPhone IP&gt;:8787/latest 下载最新日志；也可在 Files App：我的 iPhone → Mate → Logs 查看。</string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -102,23 +98,15 @@
 			<key>Type</key>
 			<string>PSGroupSpecifier</string>
 			<key>Title</key>
-			<string>语音与唤醒</string>
+			<string>后台唤醒</string>
 		</dict>
 		<dict>
 			<key>Type</key>
 			<string>PSChildPaneSpecifier</string>
 			<key>Title</key>
-			<string>后台唤醒（人声快捷指令）</string>
+			<string>人声快捷指令</string>
 			<key>File</key>
 			<string>WakeWords</string>
-		</dict>
-		<dict>
-			<key>Type</key>
-			<string>PSGroupSpecifier</string>
-			<key>Title</key>
-			<string>口播语音</string>
-			<key>FooterText</key>
-			<string>口播语音跟随系统设置：在 设置 → 辅助功能 → 朗读与阅读 → 声音 → 中文 中选择语音。Siri 音色与个人语音不可用于第三方 App；修改后返回 Mate 即生效。</string>
 		</dict>
 	</array>
 </dict>

@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: com.deven
   deploymentTarget:
     iOS: "26.0"
+  developmentLanguage: zh-Hans
 packages:
   sherpaOnnx:
     url: https://github.com/k2-fsa/sherpa-onnx
@@ -58,6 +59,9 @@ targets:
       path: Support/Info.plist
       properties:
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations:
+          - zh-Hans
         CFBundleDisplayName: Mate
         CFBundleIconName: AppIcon
         CFBundleShortVersionString: "1.0"

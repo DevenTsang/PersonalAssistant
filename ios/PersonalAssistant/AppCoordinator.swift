@@ -1,3 +1,4 @@
+import AppIntents
 import Foundation
 import SwiftUI
 import Combine
@@ -164,6 +165,7 @@ final class AppCoordinator: ObservableObject {
         refreshAuthState()
         refreshMicState()
         log.log("APP: bootstrap loggedIn=\(isLoggedIn) hasVoiceprint=\(hasVoiceprint) micGranted=\(micGranted) micDenied=\(micDenied)")
+        log.log("APP: locale preferred=\(Locale.preferredLanguages.joined(separator: ",")) bundleLoc=\(Bundle.main.preferredLocalizations.joined(separator: ","))")
         Task {
             await applySystemSettings()
             await startVoiceIfReady()
@@ -246,6 +248,7 @@ final class AppCoordinator: ObservableObject {
         switch phase {
         case .active:
             log.log("APP: scene active")
+            PersonalAssistantShortcuts.updateAppShortcutParameters()
             refreshMicState()
             startRetryCount = 0
             Task {

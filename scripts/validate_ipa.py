@@ -10,6 +10,7 @@ Checks that catch the real failures we hit:
   - expected on-device model files missing
 """
 import argparse
+import json
 import plistlib
 import struct
 import sys
@@ -34,6 +35,7 @@ PRONUNCIATION_FILES = [
     "Pronunciation/g2p.onnx.b64",
 ]
 RESERVED_ROOT_DIRS = {"Resources", "__MACOSX"}
+INTENT_ACTIONS = ("StartVoiceAssistantIntent", "StartVoiceWakeIntent", "StartVoiceMayMayIntent")
 ARM64_CPU_TYPE = 0x0100000C
 FAT_MAGIC = 0xCAFEBABE
 FAT_CIGAM = 0xBEBAFECA
@@ -195,6 +197,36 @@ def validate(ipa_path: str, skip_models: bool, require_kws: bool) -> list[str]:
                                 errors.append(f"Settings.bundle child page missing: {child}.plist")
             except Exception as e:  # noqa: BLE001
                 errors.append(f"Settings.bundle/Root.plist unreadable: {e}")
+
+        # 5. App Intents metadata + zh-Hans localization (Vocal Shortcuts visibility)
+        localizations = info.get("CFBundleLocalizations") or []
+        if "zh-Hans" not in localizations:
+            errors.append(f"Info.plist CFBundleLocalizations should contain zh-Hans, got {localizations!r}")
+        if prefix + "zh-Hans.lproj/AppShortcuts.strings" not in names:
+            errors.append("zh-Hans.lproj/AppShortcuts.strings missing in app bundle")
+        meta_prefix = prefix + "Metadata.appintents/"
+        actions_name = meta_prefix + "extract.actionsdata"
+        if actions_name not in names:
+            errors.append("Metadata.appintents/extract.actionsdata missing (App Intents not indexed)")
+        else:
+            try:
+                data = json.loads(z.read(actions_name))
+                actions = data.get("actions", {})
+                for act in INTENT_ACTIONS:
+                    item = actions.get(act)
+                    if not item:
+                        errors.append(f"App Intent action missing: {act}")
+                    elif not item.get("isDiscoverable", False):
+                        errors.append(f"App Intent action not discoverable: {act}")
+                if len(data.get("autoShortcuts", [])) < 3:
+                    errors.append("Metadata.appintents has fewer than 3 autoShortcuts")
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"extract.actionsdata unreadable: {e}")
+        ssu_name = meta_prefix + "root.ssu.yaml"
+        if ssu_name not in names:
+            errors.append("Metadata.appintents/root.ssu.yaml missing")
+        elif "locale: zh-Hans" not in z.read(ssu_name).decode("utf-8", "replace"):
+            errors.append("root.ssu.yaml has no zh-Hans locale corpus")
 
         if not errors:
             print(f"OK {ipa_path}")
