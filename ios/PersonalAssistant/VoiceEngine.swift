@@ -316,15 +316,24 @@ final class VoiceEngine {
         }
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playback, mode: .default, options: [])
+            // Same voiceChat + VPIO path as listening so replay loudness/timbre matches live playback.
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
             try session.setActive(true)
         } catch {
             log.log("REPLAY: playback session error \(error.localizedDescription)")
             return false
         }
+        let outputs = session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+        log.log("REPLAY: playback session route=\(outputs)")
         if !playbackPlayerAttached {
             playbackEngine.attach(playbackPlayer)
             playbackEngine.connect(playbackPlayer, to: playbackEngine.mainMixerNode, format: playbackFormat)
+            do {
+                try playbackEngine.inputNode.setVoiceProcessingEnabled(true)
+                log.log("REPLAY: playback voice processing enabled=\(playbackEngine.inputNode.isVoiceProcessingEnabled)")
+            } catch {
+                log.log("REPLAY: playback setVoiceProcessingEnabled error \(error.localizedDescription)")
+            }
             playbackPlayerAttached = true
         }
         playbackEngine.prepare()

@@ -6,8 +6,7 @@ final class LogHTTPServer {
     private let log: AppLog
     private let port: UInt16
     private let queue = DispatchQueue(label: "com.deven.personalassistant.log.http")
-    private var listeners: [NWListener] = []
-    private var readyIDs = Set<ObjectIdentifier>()
+    private var listener: NWListener?
     private(set) var isRunning = false
 
     init(log: AppLog, port: UInt16 = 8787) {
@@ -20,52 +19,32 @@ final class LogHTTPServer {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
             throw NSError(domain: "LogHTTPServer", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid port"])
         }
-        let primary = try NWListener(using: .tcp, on: nwPort)
-        attach(primary, label: "tcp")
-        // Secondary IPv6 wildcard listener; harmless if the primary already covers IPv6 or binding is refused.
-        if let any6 = IPv6Address("::") {
-            let params = NWParameters.tcp
-            params.allowLocalEndpointReuse = true
-            params.requiredLocalEndpoint = .hostPort(host: .ipv6(any6), port: nwPort)
-            if let v6 = try? NWListener(using: params) {
-                attach(v6, label: "ipv6")
-            } else {
-                log.log("LOGHTTP: ipv6 listener unavailable")
-            }
-        }
-    }
-
-    private func attach(_ listener: NWListener, label: String) {
-        let id = ObjectIdentifier(listener)
-        listener.newConnectionHandler = { [weak self] connection in
+        let l = try NWListener(using: .tcp, on: nwPort)
+        l.newConnectionHandler = { [weak self] connection in
             self?.handle(connection)
         }
-        listener.stateUpdateHandler = { [weak self] state in
+        l.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {
             case .ready:
-                self.readyIDs.insert(id)
                 self.isRunning = true
-                self.log.log("LOGHTTP: \(label) listening on port \(self.port)")
+                self.log.log("LOGHTTP: tcp (dual-stack) listening on port \(self.port)")
             case .failed(let error):
-                self.readyIDs.remove(id)
-                self.isRunning = !self.readyIDs.isEmpty
-                self.log.log("LOGHTTP: \(label) failed \(error.localizedDescription)")
+                self.isRunning = false
+                self.log.log("LOGHTTP: failed \(error.localizedDescription)")
             case .cancelled:
-                self.readyIDs.remove(id)
-                self.isRunning = !self.readyIDs.isEmpty
+                self.isRunning = false
             default:
                 break
             }
         }
-        listeners.append(listener)
-        listener.start(queue: queue)
+        l.start(queue: queue)
+        listener = l
     }
 
     func stop() {
-        for l in listeners { l.cancel() }
-        listeners.removeAll()
-        readyIDs.removeAll()
+        listener?.cancel()
+        listener = nil
         isRunning = false
     }
 
@@ -126,7 +105,7 @@ final class LogHTTPServer {
     }
 
     private func send(_ connection: NWConnection, status: String, type: String, body: Data, attachment: Bool) {
-        let disposition = attachment ? "attachment; filename=\"pa-logs.txt\"\r\n" : ""
+        let disposition = attachment ? "Content-Disposition: attachment; filename=\"pa-logs.txt\"\r\n" : ""
         let header = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\n\(disposition)Connection: close\r\nCache-Control: no-store\r\n\r\n"
         var out = Data(header.utf8)
         out.append(body)
