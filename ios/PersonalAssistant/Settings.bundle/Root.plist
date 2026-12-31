@@ -14,13 +14,11 @@
 		</dict>
 		<dict>
 			<key>Type</key>
-			<string>PSTitleValueSpecifier</string>
+			<string>PSChildPaneSpecifier</string>
 			<key>Title</key>
 			<string>账号</string>
-			<key>Key</key>
-			<string>pa.account_display</string>
-			<key>DefaultValue</key>
-			<string></string>
+			<key>File</key>
+			<string>Account</string>
 		</dict>
 		<dict>
 			<key>Type</key>

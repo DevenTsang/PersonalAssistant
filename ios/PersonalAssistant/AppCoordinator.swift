@@ -45,6 +45,7 @@ final class AppCoordinator: ObservableObject {
         static let disableVoiceprintLegacy = "pa.settings.disable_voiceprint"
         static let legacyLoginState = "pa.settings.login_state"
         static let accountDisplay = "pa.account_display"
+        static let actionLogout = "pa.settings.action_logout"
         static let logServerEnabled = "pa.log_server_enabled"
         static let preferPhoneMic = "pa.prefer_phone_mic"
         static let installInitialized = "pa.install_initialized"
@@ -108,7 +109,6 @@ final class AppCoordinator: ObservableObject {
             defaults.set(enabled, forKey: SettingsKeys.voiceprintEnabled)
             defaults.removeObject(forKey: SettingsKeys.disableVoiceprintLegacy)
         }
-        defaults.removeObject(forKey: "pa.settings.action_logout")
         defaults.removeObject(forKey: "pa.session_id")
         defaults.removeObject(forKey: SettingsKeys.legacyLoginState)
         self.isLoggedIn = !auth.cookieHeader.isEmpty
@@ -230,6 +230,11 @@ final class AppCoordinator: ObservableObject {
             defaults.set(false, forKey: SettingsKeys.resetVoiceprint)
             log.log("SETTINGS: voiceprint reset requested from system Settings")
             await clearVoiceprint()
+        }
+        if defaults.bool(forKey: SettingsKeys.actionLogout) {
+            defaults.set(false, forKey: SettingsKeys.actionLogout)
+            log.log("SETTINGS: logout requested from system Settings")
+            await logout()
         }
         if isLoggedIn {
             if defaults.string(forKey: SettingsKeys.accountDisplay) != Self.userId {
@@ -458,6 +463,18 @@ final class AppCoordinator: ObservableObject {
         hasVoiceprint = false
         engine.updateOwnerTemplates(nil)
         log.log("APP: owner voiceprint deleted")
+    }
+
+    func logout() async {
+        // Clear WKWebView cookies before flipping isLoggedIn so the login gate loads a clean Keycloak flow.
+        await SessionAuth.clearWebCookies()
+        auth.clear()
+        isLoggedIn = false
+        syncAccountDisplay(loggedIn: false)
+        notice = ""
+        log.log("APP: logout: session and web cookies cleared")
+        await stopVoice(reason: "logout")
+        log.log("APP: logged out")
     }
 
     func setLogServer(_ enabled: Bool) {
