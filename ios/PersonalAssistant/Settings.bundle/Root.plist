@@ -16,7 +16,7 @@
 			<key>Type</key>
 			<string>PSChildPaneSpecifier</string>
 			<key>Title</key>
-			<string>账号</string>
+			<string>账号：user@mate.local</string>
 			<key>File</key>
 			<string>Account</string>
 		</dict>
