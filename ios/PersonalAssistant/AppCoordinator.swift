@@ -43,7 +43,7 @@ final class AppCoordinator: ObservableObject {
         static let resetVoiceprint = "pa.settings.reset_voiceprint"
         static let voiceprintEnabled = "pa.settings.voiceprint_enabled"
         static let disableVoiceprintLegacy = "pa.settings.disable_voiceprint"
-        static let loginState = "pa.settings.login_state"
+        static let legacyLoginState = "pa.settings.login_state"
         static let accountDisplay = "pa.account_display"
         static let logServerEnabled = "pa.log_server_enabled"
         static let preferPhoneMic = "pa.prefer_phone_mic"
@@ -86,23 +86,20 @@ final class AppCoordinator: ObservableObject {
         self.auth = SessionAuth()
         self.engine = VoiceEngine(log: log)
         self.logServer = LogHTTPServer(log: log)
-        // Fresh install: login state starts off (Keychain may survive reinstall).
+        // Fresh install: clear any surviving Keychain/WKWebView session so the app starts at the Keycloak login gate.
         // Upgrades from earlier builds have other pa.* preferences, so never treat them as fresh installs.
         let hasExistingAppData = defaults.dictionaryRepresentation().keys.contains {
-            $0.hasPrefix("pa.") && $0 != SettingsKeys.loginState && $0 != SettingsKeys.accountDisplay
+            $0.hasPrefix("pa.") && $0 != SettingsKeys.legacyLoginState && $0 != SettingsKeys.accountDisplay
         }
         if !defaults.bool(forKey: SettingsKeys.installInitialized) {
             defaults.set(true, forKey: SettingsKeys.installInitialized)
             if !hasExistingAppData {
                 self.auth.clear()
                 Task { await SessionAuth.clearWebCookies() }
-                if defaults.object(forKey: SettingsKeys.loginState) == nil {
-                    defaults.set(false, forKey: SettingsKeys.loginState)
-                }
                 defaults.removeObject(forKey: SettingsKeys.accountDisplay)
-                log.log("APP: fresh install -> login state off")
+                log.log("APP: fresh install -> session cleared")
             } else {
-                log.log("APP: upgrade -> keep login state")
+                log.log("APP: upgrade -> keep session")
             }
         }
         // Migrate legacy "取消声纹识别" (disable flag) to "声纹识别" (enable flag).
@@ -113,6 +110,7 @@ final class AppCoordinator: ObservableObject {
         }
         defaults.removeObject(forKey: "pa.settings.action_logout")
         defaults.removeObject(forKey: "pa.session_id")
+        defaults.removeObject(forKey: SettingsKeys.legacyLoginState)
         self.isLoggedIn = !auth.cookieHeader.isEmpty
         self.hasVoiceprint = VoiceprintStore.hasVoiceprint
         self.voiceprintEnabled = defaults.bool(forKey: SettingsKeys.voiceprintEnabled)
@@ -120,11 +118,7 @@ final class AppCoordinator: ObservableObject {
         self.micDenied = AudioUtil.isMicDenied
         setupEngineCallbacks()
         if isLoggedIn {
-            if defaults.object(forKey: SettingsKeys.loginState) == nil {
-                syncLoginSettings(loggedIn: true)
-            } else if defaults.bool(forKey: SettingsKeys.loginState) {
-                defaults.set(Self.userId, forKey: SettingsKeys.accountDisplay)
-            }
+            syncAccountDisplay(loggedIn: true)
         } else {
             defaults.removeObject(forKey: SettingsKeys.accountDisplay)
         }
@@ -134,13 +128,11 @@ final class AppCoordinator: ObservableObject {
         log.log("APP: coordinator init loggedIn=\(isLoggedIn) hasVoiceprint=\(hasVoiceprint) voiceprintEnabled=\(voiceprintEnabled) sessionId=\(Self.sessionId.prefix(12))…")
     }
 
-    private func syncLoginSettings(loggedIn: Bool) {
+    private func syncAccountDisplay(loggedIn: Bool) {
         let defaults = UserDefaults.standard
         if loggedIn {
-            defaults.set(true, forKey: SettingsKeys.loginState)
             defaults.set(Self.userId, forKey: SettingsKeys.accountDisplay)
         } else {
-            defaults.set(false, forKey: SettingsKeys.loginState)
             defaults.removeObject(forKey: SettingsKeys.accountDisplay)
         }
     }
@@ -239,21 +231,14 @@ final class AppCoordinator: ObservableObject {
             log.log("SETTINGS: voiceprint reset requested from system Settings")
             await clearVoiceprint()
         }
-        let wantLogin = defaults.bool(forKey: SettingsKeys.loginState)
-        log.log("SETTINGS: loginState=\(wantLogin) loggedIn=\(isLoggedIn)")
-        if wantLogin && !isLoggedIn {
-            // M1.7.13: logged-out root screen is already the full-screen Keycloak login gate.
-            log.log("SETTINGS: login state on -> login gate shown")
-        } else if !wantLogin && isLoggedIn {
-            log.log("SETTINGS: login state off -> logout")
-            await logout()
-        } else if wantLogin && isLoggedIn {
+        if isLoggedIn {
             if defaults.string(forKey: SettingsKeys.accountDisplay) != Self.userId {
                 defaults.set(Self.userId, forKey: SettingsKeys.accountDisplay)
             }
         } else if defaults.object(forKey: SettingsKeys.accountDisplay) != nil {
             defaults.removeObject(forKey: SettingsKeys.accountDisplay)
         }
+        log.log("SETTINGS: loggedIn=\(isLoggedIn)")
         let wantLogServer = defaults.bool(forKey: SettingsKeys.logServerEnabled)
         if wantLogServer != logServerRunning {
             log.log("SETTINGS: log server -> \(wantLogServer) (from system Settings)")
@@ -299,7 +284,7 @@ final class AppCoordinator: ObservableObject {
         let logged = !auth.cookieHeader.isEmpty
         if logged != isLoggedIn {
             isLoggedIn = logged
-            syncLoginSettings(loggedIn: logged)
+            syncAccountDisplay(loggedIn: logged)
             if logged && notice == "已退出登录，请重新登录" { notice = "" }
             log.log("APP: auth state changed loggedIn=\(logged)")
         }
@@ -473,18 +458,6 @@ final class AppCoordinator: ObservableObject {
         hasVoiceprint = false
         engine.updateOwnerTemplates(nil)
         log.log("APP: owner voiceprint deleted")
-    }
-
-    func logout() async {
-        // Clear WKWebView cookies before flipping isLoggedIn so the login gate loads a clean Keycloak flow.
-        await SessionAuth.clearWebCookies()
-        auth.clear()
-        isLoggedIn = false
-        syncLoginSettings(loggedIn: false)
-        notice = ""
-        log.log("APP: logout: session cleared, login state off")
-        await stopVoice(reason: "logout")
-        log.log("APP: logged out")
     }
 
     func setLogServer(_ enabled: Bool) {
