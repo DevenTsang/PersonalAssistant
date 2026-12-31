@@ -7,7 +7,13 @@ struct RootView: View {
     var body: some View {
         Group {
             if !app.isLoggedIn {
-                LoginGateView()
+                if app.freshInstallResetDone {
+                    LoginGateView()
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .task { await app.performFreshInstallResetIfNeeded() }
+                }
             } else if app.hasVoiceprint || !app.voiceprintEnabled {
                 MainVoiceView()
             } else {
@@ -26,16 +32,34 @@ struct RootView: View {
 // M1.7.13: logged-out first screen is the Keycloak login flow itself (no welcome page, no sheet).
 struct LoginGateView: View {
     @EnvironmentObject var app: AppCoordinator
+    @StateObject private var model = WebLoginModel()
 
     var body: some View {
         NavigationStack {
-            WebLoginView(url: URL(string: AppCoordinator.baseURL + "/auth/login/keycloak")!) {
-                Task {
-                    await app.auth.captureCookies()
-                    app.refreshAuthState()
+            ZStack {
+                WebLoginView(url: URL(string: AppCoordinator.baseURL + "/auth/login/keycloak")!, model: model, log: app.log) {
+                    Task {
+                        await app.auth.captureCookies()
+                        app.refreshAuthState()
+                    }
+                }
+                .ignoresSafeArea(edges: .bottom)
+                if let message = model.errorMessage {
+                    VStack(spacing: 16) {
+                        Text("登录页加载失败")
+                            .font(.headline)
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Button("重试") { model.retry() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.regularMaterial)
                 }
             }
-            .ignoresSafeArea(edges: .bottom)
             .navigationTitle("登录 Mate")
             .navigationBarTitleDisplayMode(.inline)
         }

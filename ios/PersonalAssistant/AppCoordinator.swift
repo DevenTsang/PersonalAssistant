@@ -59,6 +59,7 @@ final class AppCoordinator: ObservableObject {
     let live = VoiceLiveModel()
 
     @Published var isLoggedIn = false
+    @Published var freshInstallResetDone = true
     @Published var hasVoiceprint = false
     @Published var voiceprintEnabled = true
     @Published var micGranted = false
@@ -76,6 +77,8 @@ final class AppCoordinator: ObservableObject {
     private var pendingAssistantText: String?
     private var assistantFlushTask: Task<Void, Never>?
     private var didBootstrap = false
+    private var pendingWebCookieReset = false
+    private var freshResetStarted = false
     private var didRestoreHistory = false
     private var startTask: Task<Bool, Never>?
     private var startRetryCount = 0
@@ -97,9 +100,11 @@ final class AppCoordinator: ObservableObject {
             defaults.set(true, forKey: SettingsKeys.installInitialized)
             if !hasExistingAppData {
                 self.auth.clear()
-                Task { await SessionAuth.clearWebCookies() }
+                // M1.7.21: web cookie cleanup runs before LoginGateView mounts (clearing concurrently with the first WKWebView load blanks the page).
+                pendingWebCookieReset = true
+                freshInstallResetDone = false
                 defaults.removeObject(forKey: SettingsKeys.accountDisplay)
-                log.log("APP: fresh install -> session cleared")
+                log.log("APP: fresh install -> session cleared, web cookie reset pending")
             } else {
                 log.log("APP: upgrade -> keep session")
             }
@@ -219,6 +224,20 @@ final class AppCoordinator: ObservableObject {
             assistantTurnID = turn.id
             turns.append(turn)
         }
+    }
+
+    func performFreshInstallResetIfNeeded() async {
+        guard pendingWebCookieReset else {
+            freshInstallResetDone = true
+            return
+        }
+        guard !freshResetStarted else { return }
+        freshResetStarted = true
+        await SessionAuth.clearWebCookies()
+        pendingWebCookieReset = false
+        log.log("APP: fresh install -> web cookies cleared")
+        refreshAuthState()
+        freshInstallResetDone = true
     }
 
     func bootstrap() {

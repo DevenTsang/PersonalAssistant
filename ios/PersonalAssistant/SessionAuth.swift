@@ -59,12 +59,24 @@ final class SessionAuth: ObservableObject {
     }
 }
 
+final class WebLoginModel: ObservableObject {
+    @Published var errorMessage: String?
+    @Published var reloadToken = 0
+
+    func retry() {
+        errorMessage = nil
+        reloadToken += 1
+    }
+}
+
 struct WebLoginView: UIViewRepresentable {
     let url: URL
+    let model: WebLoginModel
+    let log: AppLog
     let onLandedDashboard: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onLandedDashboard: onLandedDashboard)
+        Coordinator(model: model, log: log, onLandedDashboard: onLandedDashboard)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -72,26 +84,73 @@ struct WebLoginView: UIViewRepresentable {
         config.websiteDataStore = .default()
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
+        context.coordinator.lastReloadToken = model.reloadToken
+        log.log("LOGIN: initial load \(url.absoluteString)")
         web.load(URLRequest(url: url))
         return web
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        let token = model.reloadToken
+        guard context.coordinator.lastReloadToken != token else { return }
+        context.coordinator.lastReloadToken = token
+        log.log("LOGIN: retry load \(url.absoluteString)")
+        uiView.load(URLRequest(url: url))
+    }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         let onLandedDashboard: () -> Void
+        private let model: WebLoginModel
+        private let log: AppLog
         private var notified = false
+        var lastReloadToken = 0
 
-        init(onLandedDashboard: @escaping () -> Void) {
+        init(model: WebLoginModel, log: AppLog, onLandedDashboard: @escaping () -> Void) {
+            self.model = model
+            self.log = log
             self.onLandedDashboard = onLandedDashboard
         }
 
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            log.log("LOGIN: start \(webView.url?.absoluteString ?? "nil")")
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            log.log("LOGIN: commit \(webView.url?.absoluteString ?? "nil")")
+            if model.errorMessage != nil { model.errorMessage = nil }
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            log.log("LOGIN: finish \(webView.url?.absoluteString ?? "nil")")
+            if model.errorMessage != nil { model.errorMessage = nil }
             guard !notified, let path = webView.url?.path else { return }
             if path.hasPrefix("/dashboard") || path.hasPrefix("/copilot") {
                 notified = true
                 onLandedDashboard()
             }
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            handleFailure(webView, error, phase: "provisional")
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            handleFailure(webView, error, phase: "navigation")
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            log.log("LOGIN: web content process terminated, reload")
+            webView.reload()
+        }
+
+        private func handleFailure(_ webView: WKWebView, _ error: Error, phase: String) {
+            let ns = error as NSError
+            // -999 (cancelled) / 102 (frame load interrupted) fire on redirects and superseded navigations, not real failures.
+            if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+            if ns.domain == WKError.errorDomain && ns.code == 102 { return } // frame load interrupted (superseded navigation)
+            let target = webView.url?.absoluteString ?? "nil"
+            log.log("LOGIN: fail(\(phase)) \(target) \(ns.domain) \(ns.code) \(ns.localizedDescription)")
+            model.errorMessage = "\(ns.localizedDescription)（\(ns.domain) \(ns.code)）"
         }
     }
 }
