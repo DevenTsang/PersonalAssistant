@@ -6,7 +6,9 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if app.isLoggedIn && (app.hasVoiceprint || !app.voiceprintEnabled) {
+            if !app.isLoggedIn {
+                LoginGateView()
+            } else if app.hasVoiceprint || !app.voiceprintEnabled {
                 MainVoiceView()
             } else {
                 OnboardingView()
@@ -18,45 +20,24 @@ struct RootView: View {
         .task {
             app.bootstrap()
         }
-        .sheet(isPresented: $app.showLogin) {
-            LoginSheet().environmentObject(app)
-        }
     }
 }
 
-struct LoginSheet: View {
+// M1.7.13: logged-out first screen is the Keycloak login flow itself (no welcome page, no sheet).
+struct LoginGateView: View {
     @EnvironmentObject var app: AppCoordinator
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            WebLoginView(url: URL(string: AppCoordinator.baseURL + "/login")!) {
+            WebLoginView(url: URL(string: AppCoordinator.baseURL + "/auth/login/keycloak")!) {
                 Task {
                     await app.auth.captureCookies()
                     app.refreshAuthState()
-                    dismiss()
                 }
             }
             .ignoresSafeArea(edges: .bottom)
             .navigationTitle("登录 Mate")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") {
-                        Task {
-                            await app.auth.captureCookies()
-                            app.refreshAuthState()
-                            dismiss()
-                        }
-                    }
-                }
-            }
-        }
-        .onDisappear {
-            app.handleLoginSheetDismissed()
         }
     }
 }

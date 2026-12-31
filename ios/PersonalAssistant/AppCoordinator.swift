@@ -67,7 +67,6 @@ final class AppCoordinator: ObservableObject {
     @Published var turns: [ChatTurn] = []
     @Published var enrollMessage = ""
     @Published var isEnrolling = false
-    @Published var showLogin = false
     @Published var notice = ""
 
     private var logServerRunning = false
@@ -243,10 +242,8 @@ final class AppCoordinator: ObservableObject {
         let wantLogin = defaults.bool(forKey: SettingsKeys.loginState)
         log.log("SETTINGS: loginState=\(wantLogin) loggedIn=\(isLoggedIn)")
         if wantLogin && !isLoggedIn {
-            if !showLogin {
-                showLogin = true
-                log.log("SETTINGS: login state on -> present login")
-            }
+            // M1.7.13: logged-out root screen is already the full-screen Keycloak login gate.
+            log.log("SETTINGS: login state on -> login gate shown")
         } else if !wantLogin && isLoggedIn {
             log.log("SETTINGS: login state off -> logout")
             await logout()
@@ -310,18 +307,6 @@ final class AppCoordinator: ObservableObject {
         if has != hasVoiceprint {
             hasVoiceprint = has
             log.log("APP: voiceprint state changed hasVoiceprint=\(has)")
-        }
-    }
-
-    // Called when the login sheet closes (including swipe/cancel): reset 登录状态 to off if no session was obtained.
-    func handleLoginSheetDismissed() {
-        Task { @MainActor in
-            await auth.captureCookies()
-            refreshAuthState()
-            if !isLoggedIn {
-                syncLoginSettings(loggedIn: false)
-                log.log("APP: login dismissed without session -> login state off")
-            }
         }
     }
 
@@ -491,12 +476,13 @@ final class AppCoordinator: ObservableObject {
     }
 
     func logout() async {
+        // Clear WKWebView cookies before flipping isLoggedIn so the login gate loads a clean Keycloak flow.
+        await SessionAuth.clearWebCookies()
         auth.clear()
         isLoggedIn = false
         syncLoginSettings(loggedIn: false)
         notice = ""
         log.log("APP: logout: session cleared, login state off")
-        Task { await SessionAuth.clearWebCookies() }
         await stopVoice(reason: "logout")
         log.log("APP: logged out")
     }

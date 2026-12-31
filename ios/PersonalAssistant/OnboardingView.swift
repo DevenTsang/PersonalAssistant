@@ -38,21 +38,13 @@ struct OnboardingView: View {
                     }
 
                     OnboardingCard(step: "02", title: "登录", icon: "person.crop.circle.badge.checkmark") {
-                        Text(app.isLoggedIn ? "当前账号：\(AppCoordinator.userId)" : "未登录")
+                        Text("当前账号：\(AppCoordinator.userId)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
-                        if app.isLoggedIn {
-                            Label("已登录", systemImage: "checkmark.circle.fill")
-                                .font(.callout)
-                                .foregroundStyle(.green)
-                        } else {
-                            Button("登录") {
-                                app.showLogin = true
-                            }
-                            .buttonStyle(.glassProminent)
-                            .tint(MateTheme.accentDeep)
-                        }
+                        Label("已登录", systemImage: "checkmark.circle.fill")
+                            .font(.callout)
+                            .foregroundStyle(.green)
                     }
 
                     OnboardingCard(step: "03", title: "机主声纹注册", icon: "lock.shield.fill") {
