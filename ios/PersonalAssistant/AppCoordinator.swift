@@ -2,6 +2,7 @@ import AppIntents
 import CryptoKit
 import Foundation
 import SwiftUI
+import UIKit
 import Combine
 
 struct ChatTurn: Identifiable, Equatable {
@@ -85,6 +86,9 @@ final class AppCoordinator: ObservableObject {
     private var didRestoreHistory = false
     private var startTask: Task<Bool, Never>?
     private var startRetryCount = 0
+    private var appActive = true
+    private var backgroundTurnActive = false
+    private var backgroundTurnID: UIBackgroundTaskIdentifier = .invalid
     private var cancellables = Set<AnyCancellable>()
 
     private init() {
@@ -188,6 +192,9 @@ final class AppCoordinator: ObservableObject {
             Task { @MainActor in
                 self?.log.log("APP: server session ready id=\(sid.prefix(12))…")
             }
+        }
+        engine.onTurnFinished = { [weak self] in
+            Task { @MainActor in self?.handleTurnFinished() }
         }
     }
 
@@ -357,6 +364,7 @@ final class AppCoordinator: ObservableObject {
     func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .active:
+            appActive = true
             log.log("APP: scene active")
             PersonalAssistantShortcuts.updateAppShortcutParameters()
             refreshMicState()
@@ -367,15 +375,49 @@ final class AppCoordinator: ObservableObject {
                 await startVoiceIfReady()
             }
         case .background:
+            appActive = false
             log.log("APP: scene background")
             if logServerRunning {
                 log.log("APP: log server stopped on background")
                 setLogServer(false)
             }
-            Task { await stopVoice(reason: "background") }
+            if voiceRunning && engine.hasInFlightTurn() {
+                backgroundTurnActive = true
+                backgroundTurnID = UIApplication.shared.beginBackgroundTask(withName: "pa.turn.background") { [weak self] in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.log.log("APP: background turn expired")
+                        self.engine.abortBackgroundContinuation()
+                        self.endBackgroundTaskIfNeeded()
+                    }
+                }
+                log.log("APP: background continuation requested bgTask=\(backgroundTurnID.rawValue)")
+                Task { await engine.suspendForBackgroundKeepingTurn() }
+            } else {
+                backgroundTurnActive = false
+                endBackgroundTaskIfNeeded()
+                Task { await stopVoice(reason: "background") }
+            }
         default:
             break
         }
+    }
+
+    private func handleTurnFinished() {
+        endBackgroundTaskIfNeeded()
+        backgroundTurnActive = false
+        let completedInBackground = engine.consumeBackgroundTurnCompleted()
+        if completedInBackground, appActive, voiceRunning {
+            engine.resumeIfSuspended(reason: "foreground: background turn done")
+        } else if !completedInBackground, !appActive {
+            Task { await stopVoice(reason: "background after turn") }
+        }
+    }
+
+    private func endBackgroundTaskIfNeeded() {
+        guard backgroundTurnID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTurnID)
+        backgroundTurnID = .invalid
     }
 
     func startVoiceIfReady() async {

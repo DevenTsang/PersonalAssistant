@@ -39,6 +39,9 @@ final class VoiceEngine {
     private var sessionId = ""
     private var running = false
     private var chatTask: Task<Void, Never>?
+    private var chatInFlight = false
+    private var backgroundContinuation = false
+    private var backgroundTurnCompleted = false
     private var ownerTemplates: [[Float]]?
     private var voiceprintDisabled = false
     private var sessionEnsured = false
@@ -58,6 +61,7 @@ final class VoiceEngine {
     var onSessionId: ((String) -> Void)?
     var onPartial: ((String) -> Void)?
     var onLevel: ((Float) -> Void)?
+    var onTurnFinished: (() -> Void)?
 
     // main-thread engine lifecycle
     private var configObserver: NSObjectProtocol?
@@ -293,9 +297,39 @@ final class VoiceEngine {
         DispatchQueue.main.async { [weak self] in self?.applyPreferredInput() }
     }
 
+    func hasInFlightTurn() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return chatInFlight
+    }
+
+    private func isBackgroundContinuation() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return backgroundContinuation
+    }
+
+    func consumeBackgroundTurnCompleted() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let done = backgroundTurnCompleted
+        backgroundTurnCompleted = false
+        return done
+    }
+
     private func cancelChat() {
-        lock.lock(); let task = chatTask; chatTask = nil; lock.unlock()
+        lock.lock()
+        let task = chatTask
+        chatTask = nil
+        chatInFlight = false
+        backgroundContinuation = false
+        backgroundTurnCompleted = false
+        lock.unlock()
         task?.cancel()
+    }
+
+    private func finishChatTurn() {
+        lock.lock()
+        chatInFlight = false
+        lock.unlock()
+        DispatchQueue.main.async { [weak self] in self?.onTurnFinished?() }
     }
 
     private func transition(to new: LoopState, reason: String) {
@@ -473,6 +507,32 @@ final class VoiceEngine {
         setPlaybackOnly(false)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         log.log("REPLAY: playback-only session stopped")
+    }
+
+    // 方案 B: release audio (tap/VPIO/engine/session) on background but keep the in-flight /run_sse task alive;
+    // ASR analyzer and chatTask are intentionally left intact so resumeAudio can reuse them.
+    func suspendForBackgroundKeepingTurn() async {
+        guard isRunning(), hasInFlightTurn() else { return }
+        lock.lock()
+        backgroundContinuation = true
+        backgroundTurnCompleted = false
+        lock.unlock()
+        log.log("SSE: background continuation begin state=\(getState().rawValue)")
+        stopSpeech()
+        removeEngineObservers()
+        stopEngineForSuspension()
+        setAudioSuspended(true)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        log.log("SSE: background continuation audio released, turn kept")
+    }
+
+    func abortBackgroundContinuation() {
+        let st = getState()
+        log.log("SSE: abort background continuation state=\(st.rawValue)")
+        cancelChat()
+        if st == .thinking || st == .speaking {
+            transition(to: .suspended, reason: "background turn aborted")
+        }
     }
 
     private func resumeAudio(reason: String) {
@@ -1104,6 +1164,7 @@ final class VoiceEngine {
     }
 
     func stop() async {
+        lock.lock(); backgroundContinuation = false; backgroundTurnCompleted = false; lock.unlock()
         cancelInterruptionRecovery()
         if isPlaybackOnly() && !isRunning() {
             stopSpeech()
@@ -1705,8 +1766,10 @@ final class VoiceEngine {
         }
         DispatchQueue.main.async { [weak self] in self?.onUserText?(finalText) }
         transition(to: .thinking, reason: "send /run_sse")
+        lock.lock(); chatInFlight = true; lock.unlock()
         let task = Task<Void, Never> { [weak self] in
             guard let self else { return }
+            defer { self.finishChatTurn() }
             await self.runChat(text: finalText)
         }
         setChatTask(task)
@@ -1816,6 +1879,7 @@ final class VoiceEngine {
         var speechGen: Int?
 
         func emitSpeech(_ chunks: [String]) {
+            guard !self.isBackgroundContinuation() else { return }
             for chunk in chunks {
                 if let gen = speechGen {
                     self.appendSpeechChunk(chunk, gen: gen)
@@ -1910,6 +1974,15 @@ final class VoiceEngine {
         }
         if Task.isCancelled { return }
         guard isRunning() else { return }
+        if isBackgroundContinuation() {
+            lock.lock()
+            backgroundContinuation = false
+            backgroundTurnCompleted = true
+            lock.unlock()
+            log.log("SSE: background continuation done, skip TTS")
+            transition(to: .suspended, reason: "background turn complete")
+            return
+        }
         let endState = getState()
         guard endState == .thinking || endState == .speaking else { return }
         let answer = (finalText.isEmpty ? revealed : finalText).trimmingCharacters(in: .whitespacesAndNewlines)
