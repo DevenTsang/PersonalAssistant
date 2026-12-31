@@ -26,8 +26,8 @@ final class SessionAuth: ObservableObject {
         }
         let mate = cookies.filter { $0.domain.contains("deventsang.dynv6.net") }
         let header = mate.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-        guard !header.isEmpty else {
-            summary = "未获取到 cookie（请确认已登录成功）"
+        guard !header.isEmpty, mate.contains(where: { $0.name == "session" }) else {
+            summary = "未获取到登录会话（请完成登录）"
             return
         }
         cookieHeader = header

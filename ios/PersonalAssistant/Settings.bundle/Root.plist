@@ -16,28 +16,25 @@
 			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
-			<string>退出登录（user@mate.local）</string>
+			<string>登录状态</string>
 			<key>Key</key>
-			<string>pa.settings.action_logout</string>
+			<string>pa.settings.login_state</string>
 			<key>DefaultValue</key>
 			<false/>
 			<key>TrueValue</key>
 			<true/>
 			<key>FalseValue</key>
 			<false/>
-			<key>TrueConfirmationPrompt</key>
-			<dict>
-				<key>Type</key>
-				<string>PSConfirmationPrompt</string>
-				<key>Title</key>
-				<string>退出登录</string>
-				<key>Prompt</key>
-				<string>将清除本机登录状态和会话，返回 Mate 后需要重新登录。确定继续？</string>
-				<key>ConfirmText</key>
-				<string>退出登录</string>
-				<key>DenyText</key>
-				<string>取消</string>
-			</dict>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>账号</string>
+			<key>Key</key>
+			<string>pa.account_display</string>
+			<key>DefaultValue</key>
+			<string></string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -47,11 +44,11 @@
 			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
-			<string>取消声纹识别</string>
+			<string>声纹识别</string>
 			<key>Key</key>
-			<string>pa.settings.disable_voiceprint</string>
+			<string>pa.settings.voiceprint_enabled</string>
 			<key>DefaultValue</key>
-			<false/>
+			<true/>
 			<key>TrueValue</key>
 			<true/>
 			<key>FalseValue</key>

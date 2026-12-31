@@ -1,4 +1,5 @@
 import AppIntents
+import CryptoKit
 import Foundation
 import SwiftUI
 import Combine
@@ -32,13 +33,21 @@ final class AppCoordinator: ObservableObject {
     static let baseURL = "https://deventsang.dynv6.net:7902"
     static let userId = "user@mate.local"
     static let enrollmentPassage = "今天天气不错，我准备去公园散步，看看绿树和花草，听听小鸟唱歌。走累了就在湖边坐一会儿，喝杯热茶，再慢慢走回家，整理今天的笔记。"
+    // M1.7.12: account-derived fixed session id (never random, never stored, independent of login state).
+    static let sessionId: String = {
+        let digest = SHA256.hash(data: Data("PersonalAssistant:session:\(AppCoordinator.userId)".utf8))
+        return "pa-" + digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }()
 
     enum SettingsKeys {
         static let resetVoiceprint = "pa.settings.reset_voiceprint"
-        static let disableVoiceprint = "pa.settings.disable_voiceprint"
-        static let actionLogout = "pa.settings.action_logout"
+        static let voiceprintEnabled = "pa.settings.voiceprint_enabled"
+        static let disableVoiceprintLegacy = "pa.settings.disable_voiceprint"
+        static let loginState = "pa.settings.login_state"
+        static let accountDisplay = "pa.account_display"
         static let logServerEnabled = "pa.log_server_enabled"
         static let preferPhoneMic = "pa.prefer_phone_mic"
+        static let installInitialized = "pa.install_initialized"
     }
 
     let log: AppLog
@@ -49,7 +58,7 @@ final class AppCoordinator: ObservableObject {
 
     @Published var isLoggedIn = false
     @Published var hasVoiceprint = false
-    @Published var voiceprintDisabled = false
+    @Published var voiceprintEnabled = true
     @Published var micGranted = false
     @Published var micDenied = false
     @Published var isRestoringHistory = false
@@ -72,21 +81,51 @@ final class AppCoordinator: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     private init() {
+        let defaults = UserDefaults.standard
         let log = AppLog()
         self.log = log
         self.auth = SessionAuth()
         self.engine = VoiceEngine(log: log)
         self.logServer = LogHTTPServer(log: log)
+        // Fresh install: login state starts off (Keychain may survive reinstall).
+        if !defaults.bool(forKey: SettingsKeys.installInitialized) {
+            defaults.set(true, forKey: SettingsKeys.installInitialized)
+            self.auth.clear()
+            Task { await SessionAuth.clearWebCookies() }
+            defaults.set(false, forKey: SettingsKeys.loginState)
+            defaults.removeObject(forKey: SettingsKeys.accountDisplay)
+            log.log("APP: fresh install -> login state off")
+        }
+        // Migrate legacy "取消声纹识别" (disable flag) to "声纹识别" (enable flag).
+        if defaults.object(forKey: SettingsKeys.voiceprintEnabled) == nil {
+            let enabled = defaults.object(forKey: SettingsKeys.disableVoiceprintLegacy) == nil ? true : !defaults.bool(forKey: SettingsKeys.disableVoiceprintLegacy)
+            defaults.set(enabled, forKey: SettingsKeys.voiceprintEnabled)
+            defaults.removeObject(forKey: SettingsKeys.disableVoiceprintLegacy)
+        }
+        defaults.removeObject(forKey: "pa.settings.action_logout")
+        defaults.removeObject(forKey: "pa.session_id")
         self.isLoggedIn = !auth.cookieHeader.isEmpty
         self.hasVoiceprint = VoiceprintStore.hasVoiceprint
-        self.voiceprintDisabled = UserDefaults.standard.bool(forKey: SettingsKeys.disableVoiceprint)
+        self.voiceprintEnabled = defaults.bool(forKey: SettingsKeys.voiceprintEnabled)
         self.micGranted = AudioUtil.isMicGranted
         self.micDenied = AudioUtil.isMicDenied
         setupEngineCallbacks()
+        syncLoginSettings(loggedIn: isLoggedIn)
         auth.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in self?.refreshAuthState() }
         }.store(in: &cancellables)
-        log.log("APP: coordinator init loggedIn=\(isLoggedIn) hasVoiceprint=\(hasVoiceprint)")
+        log.log("APP: coordinator init loggedIn=\(isLoggedIn) hasVoiceprint=\(hasVoiceprint) voiceprintEnabled=\(voiceprintEnabled) sessionId=\(Self.sessionId.prefix(12))…")
+    }
+
+    private func syncLoginSettings(loggedIn: Bool) {
+        let defaults = UserDefaults.standard
+        if loggedIn {
+            defaults.set(true, forKey: SettingsKeys.loginState)
+            defaults.set(Self.userId, forKey: SettingsKeys.accountDisplay)
+        } else {
+            defaults.set(false, forKey: SettingsKeys.loginState)
+            defaults.removeObject(forKey: SettingsKeys.accountDisplay)
+        }
     }
 
     private func setupEngineCallbacks() {
@@ -119,8 +158,7 @@ final class AppCoordinator: ObservableObject {
         }
         engine.onSessionId = { [weak self] sid in
             Task { @MainActor in
-                UserDefaults.standard.set(sid, forKey: "pa.session_id")
-                self?.log.log("APP: sessionId saved \(sid.prefix(8))…")
+                self?.log.log("APP: server session ready id=\(sid.prefix(12))…")
             }
         }
     }
@@ -168,7 +206,7 @@ final class AppCoordinator: ObservableObject {
         didBootstrap = true
         refreshAuthState()
         refreshMicState()
-        log.log("APP: bootstrap loggedIn=\(isLoggedIn) hasVoiceprint=\(hasVoiceprint) micGranted=\(micGranted) micDenied=\(micDenied)")
+        log.log("APP: bootstrap loggedIn=\(isLoggedIn) hasVoiceprint=\(hasVoiceprint) voiceprintEnabled=\(voiceprintEnabled) micGranted=\(micGranted) micDenied=\(micDenied)")
         log.log("APP: locale preferred=\(Locale.preferredLanguages.joined(separator: ",")) bundleLoc=\(Bundle.main.preferredLocalizations.joined(separator: ","))")
         Task {
             await applySystemSettings()
@@ -179,15 +217,26 @@ final class AppCoordinator: ObservableObject {
 
     func applySystemSettings() async {
         let defaults = UserDefaults.standard
-        if defaults.bool(forKey: SettingsKeys.actionLogout) {
-            defaults.set(false, forKey: SettingsKeys.actionLogout)
-            log.log("SETTINGS: logout requested from system Settings")
-            await logout()
-        }
         if defaults.bool(forKey: SettingsKeys.resetVoiceprint) {
             defaults.set(false, forKey: SettingsKeys.resetVoiceprint)
             log.log("SETTINGS: voiceprint reset requested from system Settings")
             await clearVoiceprint()
+        }
+        let wantLogin = defaults.bool(forKey: SettingsKeys.loginState)
+        if wantLogin && !isLoggedIn {
+            if !showLogin {
+                showLogin = true
+                log.log("SETTINGS: login state on -> present login")
+            }
+        } else if !wantLogin && isLoggedIn {
+            log.log("SETTINGS: login state off -> logout")
+            await logout()
+        } else if wantLogin && isLoggedIn {
+            if defaults.string(forKey: SettingsKeys.accountDisplay) != Self.userId {
+                defaults.set(Self.userId, forKey: SettingsKeys.accountDisplay)
+            }
+        } else if defaults.object(forKey: SettingsKeys.accountDisplay) != nil {
+            defaults.removeObject(forKey: SettingsKeys.accountDisplay)
         }
         let wantLogServer = defaults.bool(forKey: SettingsKeys.logServerEnabled)
         if wantLogServer != logServerRunning {
@@ -195,12 +244,12 @@ final class AppCoordinator: ObservableObject {
             setLogServer(wantLogServer)
         }
         engine.setPreferBuiltInMic(defaults.bool(forKey: SettingsKeys.preferPhoneMic))
-        let disableVP = defaults.bool(forKey: SettingsKeys.disableVoiceprint)
-        if disableVP != voiceprintDisabled {
-            voiceprintDisabled = disableVP
-            log.log("SETTINGS: disable voiceprint -> \(disableVP)")
+        let vpEnabled = defaults.bool(forKey: SettingsKeys.voiceprintEnabled)
+        if vpEnabled != voiceprintEnabled {
+            voiceprintEnabled = vpEnabled
+            log.log("SETTINGS: voiceprint recognition -> \(vpEnabled ? "on" : "off")")
         }
-        engine.setVoiceprintDisabled(disableVP)
+        engine.setVoiceprintEnabled(vpEnabled)
     }
 
     private func refreshMicState() {
@@ -210,21 +259,16 @@ final class AppCoordinator: ObservableObject {
 
     func restoreHistoryIfNeeded() async {
         guard !didRestoreHistory else { return }
-        guard !auth.cookieHeader.isEmpty, VoiceprintStore.hasVoiceprint || voiceprintDisabled else { return }
+        guard !auth.cookieHeader.isEmpty, VoiceprintStore.hasVoiceprint || !voiceprintEnabled else { return }
         didRestoreHistory = true
         let snapshot = turns
-        let currentSid = UserDefaults.standard.string(forKey: "pa.session_id") ?? ""
+        let sid = Self.sessionId
         isRestoringHistory = true
         defer { isRestoringHistory = false }
-        log.log("HISTORY: restore requested sessionId=\(currentSid.prefix(8))…")
-        guard let result = await ChatHistoryStore.fetch(baseURL: Self.baseURL, cookie: auth.cookieHeader, userId: Self.userId, sessionId: currentSid, log: log) else {
-            log.log("HISTORY: restore failed")
+        log.log("HISTORY: restore requested sessionId=\(sid.prefix(12))…")
+        guard let result = await ChatHistoryStore.fetch(baseURL: Self.baseURL, cookie: auth.cookieHeader, userId: Self.userId, sessionId: sid, log: log) else {
+            log.log("HISTORY: restore failed or empty")
             return
-        }
-        if currentSid.isEmpty, !result.sessionId.isEmpty {
-            UserDefaults.standard.set(result.sessionId, forKey: "pa.session_id")
-            engine.adoptSessionId(result.sessionId)
-            log.log("HISTORY: adopted sessionId \(result.sessionId.prefix(8))…")
         }
         guard !result.turns.isEmpty else { return }
         guard assistantTurnID == nil, turns == snapshot else {
@@ -239,6 +283,7 @@ final class AppCoordinator: ObservableObject {
         let logged = !auth.cookieHeader.isEmpty
         if logged != isLoggedIn {
             isLoggedIn = logged
+            syncLoginSettings(loggedIn: logged)
             if logged && notice == "已退出登录，请重新登录" { notice = "" }
             log.log("APP: auth state changed loggedIn=\(logged)")
         }
@@ -246,6 +291,18 @@ final class AppCoordinator: ObservableObject {
         if has != hasVoiceprint {
             hasVoiceprint = has
             log.log("APP: voiceprint state changed hasVoiceprint=\(has)")
+        }
+    }
+
+    // Called when the login sheet closes (including swipe/cancel): reset 登录状态 to off if no session was obtained.
+    func handleLoginSheetDismissed() {
+        Task { @MainActor in
+            await auth.captureCookies()
+            refreshAuthState()
+            if !isLoggedIn {
+                syncLoginSettings(loggedIn: false)
+                log.log("APP: login dismissed without session -> login state off")
+            }
         }
     }
 
@@ -289,7 +346,7 @@ final class AppCoordinator: ObservableObject {
         if isEnrolling { return }
         guard !auth.cookieHeader.isEmpty else { return }
         let templates = VoiceprintStore.loadTemplates()
-        guard templates != nil || voiceprintDisabled else { return }
+        guard templates != nil || !voiceprintEnabled else { return }
         refreshMicState()
         if micDenied {
             notice = "语音引擎启动失败：麦克风权限未授权"
@@ -302,7 +359,7 @@ final class AppCoordinator: ObservableObject {
         }
         let task = Task { @MainActor [weak self] () -> Bool in
             guard let self else { return false }
-            let sid = UserDefaults.standard.string(forKey: "pa.session_id") ?? ""
+            let sid = Self.sessionId
             let ok = await self.engine.start(baseURL: Self.baseURL, cookie: self.auth.cookieHeader, userId: Self.userId, sessionId: sid, ownerTemplates: templates)
             self.voiceRunning = ok
             self.refreshMicState()
@@ -380,7 +437,7 @@ final class AppCoordinator: ObservableObject {
         enrollMessage = "准备录音…"
         defer { isEnrolling = false }
         if !voiceRunning {
-            let sid = UserDefaults.standard.string(forKey: "pa.session_id") ?? ""
+            let sid = Self.sessionId
             let ok = await engine.start(baseURL: Self.baseURL, cookie: auth.cookieHeader, userId: Self.userId, sessionId: sid, ownerTemplates: nil)
             voiceRunning = ok
             guard ok else {
@@ -417,9 +474,9 @@ final class AppCoordinator: ObservableObject {
     func logout() async {
         auth.clear()
         isLoggedIn = false
-        UserDefaults.standard.removeObject(forKey: "pa.session_id")
-        notice = "已退出登录，请重新登录"
-        log.log("APP: logout: session cleared, showing login")
+        syncLoginSettings(loggedIn: false)
+        notice = ""
+        log.log("APP: logout: session cleared, login state off")
         Task { await SessionAuth.clearWebCookies() }
         await stopVoice(reason: "logout")
         log.log("APP: logged out")

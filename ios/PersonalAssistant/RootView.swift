@@ -6,7 +6,7 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if app.isLoggedIn && (app.hasVoiceprint || app.voiceprintDisabled) {
+            if app.isLoggedIn && (app.hasVoiceprint || !app.voiceprintEnabled) {
                 MainVoiceView()
             } else {
                 OnboardingView()
@@ -54,6 +54,9 @@ struct LoginSheet: View {
                     }
                 }
             }
+        }
+        .onDisappear {
+            app.handleLoginSheetDismissed()
         }
     }
 }

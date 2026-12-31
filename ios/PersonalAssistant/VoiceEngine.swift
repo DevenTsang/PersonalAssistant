@@ -41,6 +41,7 @@ final class VoiceEngine {
     private var chatTask: Task<Void, Never>?
     private var ownerTemplates: [[Float]]?
     private var voiceprintDisabled = false
+    private var sessionEnsured = false
     private var activeTTSGen = 0
     private var ttsGenCounter = 0
     private var audioSuspended = false
@@ -195,6 +196,15 @@ final class VoiceEngine {
         lock.lock(); sessionId = sid; lock.unlock()
     }
 
+    private func isSessionEnsured() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return sessionEnsured
+    }
+
+    private func setSessionEnsured(_ value: Bool) {
+        lock.lock(); sessionEnsured = value; lock.unlock()
+    }
+
     private func getOwnerTemplates() -> [[Float]]? {
         lock.lock(); defer { lock.unlock() }
         return ownerTemplates
@@ -205,17 +215,18 @@ final class VoiceEngine {
         return voiceprintDisabled
     }
 
-    func setVoiceprintDisabled(_ enabled: Bool) {
+    func setVoiceprintEnabled(_ enabled: Bool) {
+        let disabled = !enabled
         lock.lock()
-        let changed = voiceprintDisabled != enabled
-        voiceprintDisabled = enabled
+        let changed = voiceprintDisabled != disabled
+        voiceprintDisabled = disabled
         lock.unlock()
         guard changed else { return }
-        log.log("LOOP: voiceprint disabled -> \(enabled)")
+        log.log("LOOP: voiceprint recognition -> \(enabled ? "enabled" : "disabled")")
         guard isRunning(), !isAudioSuspended() else { return }
         let st = getState()
         if st == .idle || st == .listening {
-            resumeListeningOrStandby(reason: "voiceprint disabled=\(enabled)")
+            resumeListeningOrStandby(reason: "voiceprint enabled=\(enabled)")
         }
     }
 
@@ -364,10 +375,6 @@ final class VoiceEngine {
         if isRunning() && !isAudioSuspended() {
             resumeListeningOrStandby(reason: templates == nil ? "owner cleared" : "owner updated")
         }
-    }
-
-    func adoptSessionId(_ sid: String) {
-        setSessionId(sid)
     }
 
     @discardableResult
@@ -662,6 +669,7 @@ final class VoiceEngine {
         lock.lock()
         config = Config(baseURL: baseURL, cookie: cookie, userId: userId)
         self.sessionId = sessionId
+        self.sessionEnsured = false
         self.ownerTemplates = ownerTemplates
         lock.unlock()
 
@@ -1696,34 +1704,44 @@ final class VoiceEngine {
         DispatchQueue.main.async { [weak self] in self?.onText?(text) }
     }
 
-    private func createSession(cfg: Config) async -> String? {
+    // M1.7.12: create the account-derived fixed session on the server (409 already exists == ready).
+    private func ensureSession(cfg: Config, sessionId: String) async -> Bool {
+        guard !sessionId.isEmpty else {
+            log.log("SSE: empty fixed sessionId")
+            return false
+        }
         let base = cfg.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let encoded = cfg.userId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cfg.userId
         guard let url = URL(string: base + "/apps/Personal_Assistant/users/\(encoded)/sessions") else {
             log.log("SSE: invalid URL for create session")
-            return nil
+            return false
         }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 30
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(cfg.cookie, forHTTPHeaderField: "Cookie")
-        req.httpBody = "{}".data(using: .utf8)
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["sessionId": sessionId])
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-            log.log("SSE: create session HTTP \(status)")
-            guard status == 200,
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let id = obj["id"] as? String, !id.isEmpty else {
-                if status == 401 { log.log("SSE: 401 未登录或 cookie 过期，请重新 Keycloak 登录") }
-                return nil
+            if status == 200,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let id = obj["id"] as? String, id == sessionId {
+                log.log("SSE: created sessionId=\(id)")
+                return true
             }
-            log.log("SSE: created sessionId=\(id)")
-            return id
+            if status == 409 || (status == 400 && String(data: data, encoding: .utf8)?.contains("already exists") == true) {
+                log.log("SSE: session already exists sessionId=\(sessionId)")
+                return true
+            }
+            let body = String(data: data, encoding: .utf8)?.prefix(160) ?? ""
+            log.log("SSE: create session HTTP \(status) body=\(body)")
+            if status == 401 { log.log("SSE: 401 未登录或 cookie 过期，请重新 Keycloak 登录") }
+            return false
         } catch {
             log.log("SSE: create session error \(error.localizedDescription)")
-            return nil
+            return false
         }
     }
 
@@ -1737,15 +1755,19 @@ final class VoiceEngine {
             resumeListeningOrStandby(reason: "no cookie")
             return
         }
-        var sid = getSessionId()
-        if sid.isEmpty {
-            guard let created = await createSession(cfg: cfg) else {
-                resumeListeningOrStandby(reason: "create session failed")
+        let sid = getSessionId()
+        guard !sid.isEmpty else {
+            log.log("SSE: no sessionId configured")
+            resumeListeningOrStandby(reason: "no sessionId")
+            return
+        }
+        if !isSessionEnsured() {
+            guard await ensureSession(cfg: cfg, sessionId: sid) else {
+                resumeListeningOrStandby(reason: "ensure session failed")
                 return
             }
-            sid = created
-            setSessionId(created)
-            DispatchQueue.main.async { [weak self] in self?.onSessionId?(created) }
+            setSessionEnsured(true)
+            DispatchQueue.main.async { [weak self] in self?.onSessionId?(sid) }
         }
         let base = cfg.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: base + "/run_sse") else {

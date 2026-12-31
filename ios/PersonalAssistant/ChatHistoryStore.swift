@@ -38,13 +38,10 @@ enum ChatHistoryStore {
     static func fetch(baseURL: String, cookie: String, userId: String, sessionId: String, log: AppLog) async -> ChatHistoryResult? {
         let base = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let encoded = userId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? userId
-        var sid = sessionId
-        if sid.isEmpty {
-            guard let latest = await fetchLatestSessionId(base: base, encodedUser: encoded, cookie: cookie, log: log) else {
-                log.log("HISTORY: no server session found")
-                return nil
-            }
-            sid = latest
+        let sid = sessionId
+        guard !sid.isEmpty else {
+            log.log("HISTORY: empty fixed sessionId")
+            return nil
         }
         guard let url = URL(string: base + "/apps/Personal_Assistant/users/\(encoded)/sessions/\(sid)?view=compact&limit_turns=50") else {
             log.log("HISTORY: invalid session URL")
@@ -58,7 +55,11 @@ enum ChatHistoryStore {
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-            log.log("HISTORY: GET session HTTP \(status) sessionId=\(sid.prefix(8))…")
+            log.log("HISTORY: GET session HTTP \(status) sessionId=\(sid.prefix(12))…")
+            if status == 404 {
+                log.log("HISTORY: fixed session not created yet")
+                return nil
+            }
             guard status == 200 else { return nil }
             guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let events = obj["events"] as? [[String: Any]] else {
@@ -70,44 +71,6 @@ enum ChatHistoryStore {
             return ChatHistoryResult(sessionId: sid, turns: turns)
         } catch {
             log.log("HISTORY: fetch error \(error.localizedDescription)")
-            return nil
-        }
-    }
-
-    private static func fetchLatestSessionId(base: String, encodedUser: String, cookie: String, log: AppLog) async -> String? {
-        guard let url = URL(string: base + "/apps/Personal_Assistant/users/\(encodedUser)/sessions") else {
-            log.log("HISTORY: invalid sessions URL")
-            return nil
-        }
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 10
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue(cookie, forHTTPHeaderField: "Cookie")
-        do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-            log.log("HISTORY: GET sessions HTTP \(status)")
-            guard status == 200 else { return nil }
-            var items: [[String: Any]] = []
-            if let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-                items = arr
-            } else if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let arr = obj["sessions"] as? [[String: Any]] {
-                items = arr
-            }
-            let best = items.compactMap { item -> (String, Double)? in
-                guard let id = item["id"] as? String, !id.isEmpty else { return nil }
-                let ts = (item["lastUpdateTime"] as? NSNumber)?.doubleValue ?? 0
-                return (id, ts)
-            }.max { $0.1 < $1.1 }
-            if let best {
-                log.log("HISTORY: latest sessionId=\(best.0.prefix(8))…")
-                return best.0
-            }
-            return nil
-        } catch {
-            log.log("HISTORY: list error \(error.localizedDescription)")
             return nil
         }
     }
