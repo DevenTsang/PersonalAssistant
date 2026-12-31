@@ -189,7 +189,6 @@ def validate(ipa_path: str, skip_models: bool, require_kws: bool) -> list[str]:
                         if not isinstance(item, dict):
                             continue
                         t = item.get("Type")
-                        # PSTitleValueSpecifier is used for the read-only "当前账号" row (M1.7.11 r2).
                         # PSMultiValueSpecifier / PSRadioGroupSpecifier broke Settings.bundle on iOS 18+.
                         if t in ("PSMultiValueSpecifier", "PSRadioGroupSpecifier"):
                             errors.append(f"Settings.bundle/Root.plist uses unstable specifier {t}")

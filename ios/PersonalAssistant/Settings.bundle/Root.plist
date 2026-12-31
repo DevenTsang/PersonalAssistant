@@ -14,19 +14,9 @@
 		</dict>
 		<dict>
 			<key>Type</key>
-			<string>PSTitleValueSpecifier</string>
-			<key>Title</key>
-			<string>当前账号</string>
-			<key>Key</key>
-			<string>pa.account_display</string>
-			<key>DefaultValue</key>
-			<string>user@mate.local</string>
-		</dict>
-		<dict>
-			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
-			<string>退出登录</string>
+			<string>退出登录（user@mate.local）</string>
 			<key>Key</key>
 			<string>pa.settings.action_logout</string>
 			<key>DefaultValue</key>
