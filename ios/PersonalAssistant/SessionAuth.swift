@@ -61,13 +61,30 @@ final class SessionAuth: ObservableObject {
     }
 
     // Legacy installs (cookie stored without userId) fetch the identity once from /dashboard/workroom.
+    private var resolveTask: Task<String?, Never>?
+    private var resolveGeneration = 0
+
     func resolveUserIdIfNeeded() async {
         guard !cookieHeader.isEmpty, userId.isEmpty else { return }
-        if let id = await Self.fetchUserId(cookie: cookieHeader, log: log) {
-            userId = id
-            _ = KeychainStore.save(Data(id.utf8), service: Self.service, account: Self.userAccount)
-            log.log("AUTH: user resolved id=\(id)")
+        let task: Task<String?, Never>
+        let gen: Int
+        if let existing = resolveTask {
+            task = existing
+            gen = resolveGeneration
+        } else {
+            resolveGeneration += 1
+            gen = resolveGeneration
+            let cookie = cookieHeader
+            let log = self.log
+            task = Task { await Self.fetchUserId(cookie: cookie, log: log) }
+            resolveTask = task
         }
+        let id = await task.value
+        if resolveGeneration == gen { resolveTask = nil }
+        guard let id, !id.isEmpty, userId.isEmpty else { return }
+        userId = id
+        _ = KeychainStore.save(Data(id.utf8), service: Self.service, account: Self.userAccount)
+        log.log("AUTH: user resolved id=\(id)")
     }
 
     private static func fetchUserId(cookie: String, log: AppLog) async -> String? {

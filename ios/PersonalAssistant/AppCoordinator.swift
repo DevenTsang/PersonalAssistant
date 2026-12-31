@@ -243,6 +243,17 @@ final class AppCoordinator: ObservableObject {
         freshInstallResetDone = true
     }
 
+    // M1.7.23: identity must be resolved before any engine start / history call; the platform rejects (403 Not allowed) non-admin requests whose path user_id differs from the signed-in account.
+    func ensureIdentityReady() async {
+        if isLoggedIn && auth.userId.isEmpty {
+            await auth.resolveUserIdIfNeeded()
+            refreshAuthState()
+        }
+        if voiceRunning {
+            engine.updateIdentity(userId: currentUserId, cookie: auth.cookieHeader, sessionId: currentSessionId)
+        }
+    }
+
     func bootstrap() {
         guard !didBootstrap else { return }
         didBootstrap = true
@@ -251,8 +262,7 @@ final class AppCoordinator: ObservableObject {
         log.log("APP: bootstrap loggedIn=\(isLoggedIn) hasVoiceprint=\(hasVoiceprint) voiceprintEnabled=\(voiceprintEnabled) micGranted=\(micGranted) micDenied=\(micDenied)")
         log.log("APP: locale preferred=\(Locale.preferredLanguages.joined(separator: ",")) bundleLoc=\(Bundle.main.preferredLocalizations.joined(separator: ","))")
         Task {
-            if isLoggedIn { await auth.resolveUserIdIfNeeded() }
-            refreshAuthState()
+            await ensureIdentityReady()
             await applySystemSettings()
             await startVoiceIfReady()
             await restoreHistoryIfNeeded()
@@ -300,6 +310,7 @@ final class AppCoordinator: ObservableObject {
 
     func restoreHistoryIfNeeded() async {
         guard !didRestoreHistory else { return }
+        await ensureIdentityReady()
         guard !auth.cookieHeader.isEmpty, VoiceprintStore.hasVoiceprint || !voiceprintEnabled else { return }
         didRestoreHistory = true
         let snapshot = turns
@@ -351,7 +362,7 @@ final class AppCoordinator: ObservableObject {
             refreshMicState()
             startRetryCount = 0
             Task {
-                if isLoggedIn { await auth.resolveUserIdIfNeeded() }
+                await ensureIdentityReady()
                 await applySystemSettings()
                 await startVoiceIfReady()
             }
@@ -368,6 +379,7 @@ final class AppCoordinator: ObservableObject {
     }
 
     func startVoiceIfReady() async {
+        await ensureIdentityReady()
         if voiceRunning {
             if voiceState == "suspended" {
                 engine.resumeIfSuspended(reason: "foreground")

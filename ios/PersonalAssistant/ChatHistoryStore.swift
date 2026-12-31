@@ -55,7 +55,7 @@ enum ChatHistoryStore {
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-            log.log("HISTORY: GET session HTTP \(status) sessionId=\(sid.prefix(12))…")
+            log.log("HISTORY: GET session HTTP \(status) user=\(userId) sessionId=\(sid.prefix(12))…")
             if status == 404 {
                 log.log("HISTORY: fixed session not created yet")
                 return nil

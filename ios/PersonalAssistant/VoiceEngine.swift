@@ -657,6 +657,20 @@ final class VoiceEngine {
         log.log(String(format: "SPK: template adapted idx=%d n=%d sim=%.3f", templateIndex, updated.count, sim))
     }
 
+    // M1.7.23: identity may resolve after the engine started (legacy upgrade); refresh config/session without restarting audio.
+    func updateIdentity(userId: String, cookie: String, sessionId: String) {
+        lock.lock()
+        let changed = config.userId != userId || self.sessionId != sessionId || config.cookie != cookie
+        if changed {
+            config.userId = userId
+            config.cookie = cookie
+            self.sessionId = sessionId
+            sessionEnsured = false
+        }
+        lock.unlock()
+        if changed { log.log("SSE: identity updated user=\(userId) sessionId=\(sessionId.prefix(12))…") }
+    }
+
     // MARK: - start / stop
 
     func start(baseURL: String, cookie: String, userId: String, sessionId: String, ownerTemplates: [[Float]]?) async -> Bool {
@@ -1736,7 +1750,7 @@ final class VoiceEngine {
                 return true
             }
             let body = String(data: data, encoding: .utf8)?.prefix(160) ?? ""
-            log.log("SSE: create session HTTP \(status) body=\(body)")
+            log.log("SSE: create session HTTP \(status) user=\(cfg.userId) sessionId=\(sessionId.prefix(12))… body=\(body)")
             if status == 401 { log.log("SSE: 401 未登录或 cookie 过期，请重新 Keycloak 登录") }
             return false
         } catch {
