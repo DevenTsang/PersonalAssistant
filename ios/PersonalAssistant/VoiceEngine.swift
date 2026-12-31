@@ -302,6 +302,10 @@ final class VoiceEngine {
         return chatInFlight
     }
 
+    func isSuspended() -> Bool {
+        getState() == .suspended
+    }
+
     private func isBackgroundContinuation() -> Bool {
         lock.lock(); defer { lock.unlock() }
         return backgroundContinuation

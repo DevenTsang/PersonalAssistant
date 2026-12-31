@@ -405,9 +405,10 @@ final class AppCoordinator: ObservableObject {
 
     private func handleTurnFinished() {
         endBackgroundTaskIfNeeded()
+        let wasBackgroundTurn = backgroundTurnActive
         backgroundTurnActive = false
         let completedInBackground = engine.consumeBackgroundTurnCompleted()
-        if completedInBackground, appActive, voiceRunning {
+        if (wasBackgroundTurn || completedInBackground), appActive, voiceRunning, engine.isSuspended() {
             engine.resumeIfSuspended(reason: "foreground: background turn done")
         } else if !completedInBackground, !appActive {
             Task { await stopVoice(reason: "background after turn") }
