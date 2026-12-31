@@ -14,11 +14,27 @@
 		</dict>
 		<dict>
 			<key>Type</key>
-			<string>PSChildPaneSpecifier</string>
+			<string>PSTitleValueSpecifier</string>
 			<key>Title</key>
-			<string>账号：user@mate.local</string>
-			<key>File</key>
-			<string>Account</string>
+			<string>账号</string>
+			<key>Key</key>
+			<string>pa.account_display</string>
+			<key>DefaultValue</key>
+			<string>未登录</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>退出登录</string>
+			<key>Key</key>
+			<string>pa.settings.action_logout</string>
+			<key>DefaultValue</key>
+			<false/>
+			<key>TrueValue</key>
+			<true/>
+			<key>FalseValue</key>
+			<false/>
 		</dict>
 		<dict>
 			<key>Type</key>
