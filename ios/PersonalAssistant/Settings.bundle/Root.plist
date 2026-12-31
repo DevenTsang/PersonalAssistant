@@ -11,8 +11,16 @@
 			<string>PSGroupSpecifier</string>
 			<key>Title</key>
 			<string>账号</string>
-			<key>FooterText</key>
-			<string>当前账号：user@mate.local</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>当前账号</string>
+			<key>Key</key>
+			<string>pa.account_display</string>
+			<key>DefaultValue</key>
+			<string>user@mate.local</string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -44,8 +52,6 @@
 		<dict>
 			<key>Type</key>
 			<string>PSGroupSpecifier</string>
-			<key>FooterText</key>
-			<string>开启「取消声纹识别」后不再校验机主声纹，任何人的语音都会直接识别；仅建议独自一人时使用，避免户外噪声导致声纹误判。</string>
 		</dict>
 		<dict>
 			<key>Type</key>
