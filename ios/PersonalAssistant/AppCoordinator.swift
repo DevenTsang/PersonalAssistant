@@ -88,13 +88,23 @@ final class AppCoordinator: ObservableObject {
         self.engine = VoiceEngine(log: log)
         self.logServer = LogHTTPServer(log: log)
         // Fresh install: login state starts off (Keychain may survive reinstall).
+        // Upgrades from earlier builds have other pa.* preferences, so never treat them as fresh installs.
+        let hasExistingAppData = defaults.dictionaryRepresentation().keys.contains {
+            $0.hasPrefix("pa.") && $0 != SettingsKeys.loginState && $0 != SettingsKeys.accountDisplay
+        }
         if !defaults.bool(forKey: SettingsKeys.installInitialized) {
             defaults.set(true, forKey: SettingsKeys.installInitialized)
-            self.auth.clear()
-            Task { await SessionAuth.clearWebCookies() }
-            defaults.set(false, forKey: SettingsKeys.loginState)
-            defaults.removeObject(forKey: SettingsKeys.accountDisplay)
-            log.log("APP: fresh install -> login state off")
+            if !hasExistingAppData {
+                self.auth.clear()
+                Task { await SessionAuth.clearWebCookies() }
+                if defaults.object(forKey: SettingsKeys.loginState) == nil {
+                    defaults.set(false, forKey: SettingsKeys.loginState)
+                }
+                defaults.removeObject(forKey: SettingsKeys.accountDisplay)
+                log.log("APP: fresh install -> login state off")
+            } else {
+                log.log("APP: upgrade -> keep login state")
+            }
         }
         // Migrate legacy "取消声纹识别" (disable flag) to "声纹识别" (enable flag).
         if defaults.object(forKey: SettingsKeys.voiceprintEnabled) == nil {
@@ -110,7 +120,15 @@ final class AppCoordinator: ObservableObject {
         self.micGranted = AudioUtil.isMicGranted
         self.micDenied = AudioUtil.isMicDenied
         setupEngineCallbacks()
-        syncLoginSettings(loggedIn: isLoggedIn)
+        if isLoggedIn {
+            if defaults.object(forKey: SettingsKeys.loginState) == nil {
+                syncLoginSettings(loggedIn: true)
+            } else if defaults.bool(forKey: SettingsKeys.loginState) {
+                defaults.set(Self.userId, forKey: SettingsKeys.accountDisplay)
+            }
+        } else {
+            defaults.removeObject(forKey: SettingsKeys.accountDisplay)
+        }
         auth.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in self?.refreshAuthState() }
         }.store(in: &cancellables)
@@ -223,6 +241,7 @@ final class AppCoordinator: ObservableObject {
             await clearVoiceprint()
         }
         let wantLogin = defaults.bool(forKey: SettingsKeys.loginState)
+        log.log("SETTINGS: loginState=\(wantLogin) loggedIn=\(isLoggedIn)")
         if wantLogin && !isLoggedIn {
             if !showLogin {
                 showLogin = true
