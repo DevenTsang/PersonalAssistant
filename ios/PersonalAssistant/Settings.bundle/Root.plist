@@ -9,8 +9,6 @@
 		<dict>
 			<key>Type</key>
 			<string>PSGroupSpecifier</string>
-			<key>Title</key>
-			<string>账号</string>
 		</dict>
 		<dict>
 			<key>Type</key>
