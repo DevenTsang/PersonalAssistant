@@ -239,6 +239,7 @@ final class AppCoordinator: ObservableObject {
         let logged = !auth.cookieHeader.isEmpty
         if logged != isLoggedIn {
             isLoggedIn = logged
+            if logged && notice == "已退出登录，请重新登录" { notice = "" }
             log.log("APP: auth state changed loggedIn=\(logged)")
         }
         let has = VoiceprintStore.hasVoiceprint
@@ -414,10 +415,13 @@ final class AppCoordinator: ObservableObject {
     }
 
     func logout() async {
-        await stopVoice(reason: "logout")
         auth.clear()
         isLoggedIn = false
         UserDefaults.standard.removeObject(forKey: "pa.session_id")
+        notice = "已退出登录，请重新登录"
+        log.log("APP: logout: session cleared, showing login")
+        Task { await SessionAuth.clearWebCookies() }
+        await stopVoice(reason: "logout")
         log.log("APP: logged out")
     }
 

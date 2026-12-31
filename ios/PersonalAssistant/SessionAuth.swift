@@ -41,6 +41,15 @@ final class SessionAuth: ObservableObject {
         summary = "未登录"
     }
 
+    // M1.7.11 r4: drop Keycloak cookies cached by the embedded WKWebView so re-login really asks for credentials.
+    static func clearWebCookies() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeCookies], modifiedSince: .distantPast) {
+                continuation.resume()
+            }
+        }
+    }
+
     private static func describe(_ header: String) -> String {
         let names = header.split(separator: ";").map { part -> String in
             let trimmed = part.trimmingCharacters(in: .whitespaces)
