@@ -6,7 +6,7 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if app.isLoggedIn && app.hasVoiceprint {
+            if app.isLoggedIn && (app.hasVoiceprint || app.voiceprintDisabled) {
                 MainVoiceView()
             } else {
                 OnboardingView()

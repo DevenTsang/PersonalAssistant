@@ -35,6 +35,7 @@ final class AppCoordinator: ObservableObject {
 
     enum SettingsKeys {
         static let resetVoiceprint = "pa.settings.reset_voiceprint"
+        static let disableVoiceprint = "pa.settings.disable_voiceprint"
         static let actionLogout = "pa.settings.action_logout"
         static let logServerEnabled = "pa.log_server_enabled"
         static let preferPhoneMic = "pa.prefer_phone_mic"
@@ -48,6 +49,7 @@ final class AppCoordinator: ObservableObject {
 
     @Published var isLoggedIn = false
     @Published var hasVoiceprint = false
+    @Published var voiceprintDisabled = false
     @Published var micGranted = false
     @Published var micDenied = false
     @Published var isRestoringHistory = false
@@ -76,7 +78,8 @@ final class AppCoordinator: ObservableObject {
         self.engine = VoiceEngine(log: log)
         self.logServer = LogHTTPServer(log: log)
         self.isLoggedIn = !auth.cookieHeader.isEmpty
-        self.hasVoiceprint = VoiceprintStore.load() != nil
+        self.hasVoiceprint = VoiceprintStore.hasVoiceprint
+        self.voiceprintDisabled = UserDefaults.standard.bool(forKey: SettingsKeys.disableVoiceprint)
         self.micGranted = AudioUtil.isMicGranted
         self.micDenied = AudioUtil.isMicDenied
         setupEngineCallbacks()
@@ -192,6 +195,12 @@ final class AppCoordinator: ObservableObject {
             setLogServer(wantLogServer)
         }
         engine.setPreferBuiltInMic(defaults.bool(forKey: SettingsKeys.preferPhoneMic))
+        let disableVP = defaults.bool(forKey: SettingsKeys.disableVoiceprint)
+        if disableVP != voiceprintDisabled {
+            voiceprintDisabled = disableVP
+            log.log("SETTINGS: disable voiceprint -> \(disableVP)")
+        }
+        engine.setVoiceprintDisabled(disableVP)
     }
 
     private func refreshMicState() {
@@ -201,7 +210,7 @@ final class AppCoordinator: ObservableObject {
 
     func restoreHistoryIfNeeded() async {
         guard !didRestoreHistory else { return }
-        guard !auth.cookieHeader.isEmpty, VoiceprintStore.load() != nil else { return }
+        guard !auth.cookieHeader.isEmpty, VoiceprintStore.hasVoiceprint || voiceprintDisabled else { return }
         didRestoreHistory = true
         let snapshot = turns
         let currentSid = UserDefaults.standard.string(forKey: "pa.session_id") ?? ""
@@ -232,7 +241,7 @@ final class AppCoordinator: ObservableObject {
             isLoggedIn = logged
             log.log("APP: auth state changed loggedIn=\(logged)")
         }
-        let has = VoiceprintStore.load() != nil
+        let has = VoiceprintStore.hasVoiceprint
         if has != hasVoiceprint {
             hasVoiceprint = has
             log.log("APP: voiceprint state changed hasVoiceprint=\(has)")
@@ -278,7 +287,8 @@ final class AppCoordinator: ObservableObject {
         }
         if isEnrolling { return }
         guard !auth.cookieHeader.isEmpty else { return }
-        guard let emb = VoiceprintStore.load() else { return }
+        let templates = VoiceprintStore.loadTemplates()
+        guard templates != nil || voiceprintDisabled else { return }
         refreshMicState()
         if micDenied {
             notice = "语音引擎启动失败：麦克风权限未授权"
@@ -292,7 +302,7 @@ final class AppCoordinator: ObservableObject {
         let task = Task { @MainActor [weak self] () -> Bool in
             guard let self else { return false }
             let sid = UserDefaults.standard.string(forKey: "pa.session_id") ?? ""
-            let ok = await self.engine.start(baseURL: Self.baseURL, cookie: self.auth.cookieHeader, userId: Self.userId, sessionId: sid, ownerEmbedding: emb)
+            let ok = await self.engine.start(baseURL: Self.baseURL, cookie: self.auth.cookieHeader, userId: Self.userId, sessionId: sid, ownerTemplates: templates)
             self.voiceRunning = ok
             self.refreshMicState()
             self.startTask = nil
@@ -370,7 +380,7 @@ final class AppCoordinator: ObservableObject {
         defer { isEnrolling = false }
         if !voiceRunning {
             let sid = UserDefaults.standard.string(forKey: "pa.session_id") ?? ""
-            let ok = await engine.start(baseURL: Self.baseURL, cookie: auth.cookieHeader, userId: Self.userId, sessionId: sid, ownerEmbedding: nil)
+            let ok = await engine.start(baseURL: Self.baseURL, cookie: auth.cookieHeader, userId: Self.userId, sessionId: sid, ownerTemplates: nil)
             voiceRunning = ok
             guard ok else {
                 enrollMessage = "语音引擎启动失败"
@@ -378,27 +388,28 @@ final class AppCoordinator: ObservableObject {
             }
         }
         enrollMessage = "正在录音，请朗读上面这段话…"
-        guard let emb = await engine.recordEnrollmentSample(), emb.count == VoiceprintStore.dimension else {
+        guard let templates = await engine.recordEnrollmentSample(), !templates.isEmpty,
+              templates.allSatisfy({ $0.count == VoiceprintStore.dimension }) else {
             enrollMessage = "朗读时间太短，请重试"
             log.log("APP: owner enrollment failed")
             return
         }
-        guard VoiceprintStore.save(emb) else {
+        guard VoiceprintStore.saveTemplates(templates) else {
             enrollMessage = "声纹保存失败"
             return
         }
         hasVoiceprint = true
-        engine.updateOwnerEmbedding(emb)
+        engine.updateOwnerTemplates(templates)
         enrollMessage = ""
         notice = ""
-        log.log("APP: owner voiceprint saved (single passage, dim=\(emb.count))")
+        log.log("APP: owner voiceprint saved (templates=\(templates.count), dim=\(VoiceprintStore.dimension))")
     }
 
     func clearVoiceprint() async {
         await stopVoice(reason: "clear voiceprint")
         VoiceprintStore.delete()
         hasVoiceprint = false
-        engine.updateOwnerEmbedding(nil)
+        engine.updateOwnerTemplates(nil)
         log.log("APP: owner voiceprint deleted")
     }
 

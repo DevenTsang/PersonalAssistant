@@ -10,39 +10,6 @@
 			<key>Type</key>
 			<string>PSGroupSpecifier</string>
 			<key>Title</key>
-			<string>机主声纹</string>
-		</dict>
-		<dict>
-			<key>Type</key>
-			<string>PSToggleSwitchSpecifier</string>
-			<key>Title</key>
-			<string>重新注册声纹</string>
-			<key>Key</key>
-			<string>pa.settings.reset_voiceprint</string>
-			<key>DefaultValue</key>
-			<false/>
-			<key>TrueValue</key>
-			<true/>
-			<key>FalseValue</key>
-			<false/>
-			<key>TrueConfirmationPrompt</key>
-			<dict>
-				<key>Type</key>
-				<string>PSConfirmationPrompt</string>
-				<key>Title</key>
-				<string>重新注册声纹</string>
-				<key>Prompt</key>
-				<string>将删除本机已保存的声纹，并回到 Mate 的声纹注册页重新朗读。确定继续？</string>
-				<key>ConfirmText</key>
-				<string>删除并重新注册</string>
-				<key>DenyText</key>
-				<string>取消</string>
-			</dict>
-		</dict>
-		<dict>
-			<key>Type</key>
-			<string>PSGroupSpecifier</string>
-			<key>Title</key>
 			<string>账号</string>
 			<key>FooterText</key>
 			<string>当前账号：user@mate.local</string>
@@ -77,8 +44,49 @@
 		<dict>
 			<key>Type</key>
 			<string>PSGroupSpecifier</string>
+			<key>FooterText</key>
+			<string>开启「取消声纹识别」后不再校验机主声纹，任何人的语音都会直接识别；仅建议独自一人时使用，避免户外噪声导致声纹误判。</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
-			<string>麦克风</string>
+			<string>取消声纹识别</string>
+			<key>Key</key>
+			<string>pa.settings.disable_voiceprint</string>
+			<key>DefaultValue</key>
+			<false/>
+			<key>TrueValue</key>
+			<true/>
+			<key>FalseValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>重新注册声纹</string>
+			<key>Key</key>
+			<string>pa.settings.reset_voiceprint</string>
+			<key>DefaultValue</key>
+			<false/>
+			<key>TrueValue</key>
+			<true/>
+			<key>FalseValue</key>
+			<false/>
+			<key>TrueConfirmationPrompt</key>
+			<dict>
+				<key>Type</key>
+				<string>PSConfirmationPrompt</string>
+				<key>Title</key>
+				<string>重新注册声纹</string>
+				<key>Prompt</key>
+				<string>将删除本机已保存的声纹，并回到 Mate 的声纹注册页重新朗读。确定继续？</string>
+				<key>ConfirmText</key>
+				<string>删除并重新注册</string>
+				<key>DenyText</key>
+				<string>取消</string>
+			</dict>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -96,23 +104,11 @@
 		</dict>
 		<dict>
 			<key>Type</key>
-			<string>PSGroupSpecifier</string>
-			<key>Title</key>
-			<string>后台唤醒</string>
-		</dict>
-		<dict>
-			<key>Type</key>
 			<string>PSChildPaneSpecifier</string>
 			<key>Title</key>
-			<string>人声快捷指令</string>
+			<string>后台唤醒指令</string>
 			<key>File</key>
 			<string>WakeWords</string>
-		</dict>
-		<dict>
-			<key>Type</key>
-			<string>PSGroupSpecifier</string>
-			<key>Title</key>
-			<string>局域网日志下载</string>
 		</dict>
 		<dict>
 			<key>Type</key>

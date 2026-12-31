@@ -5,7 +5,7 @@
 	<key>StringsTable</key>
 	<string>WakeWords</string>
 	<key>Title</key>
-	<string>后台唤醒</string>
+	<string>后台唤醒指令</string>
 	<key>PreferenceSpecifiers</key>
 	<array>
 		<dict>

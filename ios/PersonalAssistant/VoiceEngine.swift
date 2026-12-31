@@ -31,6 +31,7 @@ final class VoiceEngine {
     private let bargeQueue = DispatchQueue(label: "pa.voice.bargeQueue")
     private let lock = NSLock()
     private let asrLock = NSLock()
+    private let spkLock = NSLock()
 
     // guarded by lock
     private var state: LoopState = .stopped
@@ -38,7 +39,8 @@ final class VoiceEngine {
     private var sessionId = ""
     private var running = false
     private var chatTask: Task<Void, Never>?
-    private var ownerEmbedding: [Float]?
+    private var ownerTemplates: [[Float]]?
+    private var voiceprintDisabled = false
     private var activeTTSGen = 0
     private var ttsGenCounter = 0
     private var audioSuspended = false
@@ -99,6 +101,8 @@ final class VoiceEngine {
     private var bargeConfirming = false
     private var bargeAwaitingResult = false
     private var bargeCandidate: [Float] = []
+    private var bargeVerifySamples: [Float] = []
+    private var bargeExtendUsed = false
     private var bargeTriggerAt = Date.distantPast
     private var bargeConfirmSilenceMs = 0
     private var bargeCooldownUntil = Date.distantPast
@@ -113,11 +117,21 @@ final class VoiceEngine {
     private let bargeInSustainedMs = 300
     private let bargeEnergyMarginDb: Double = 12.0
     private let bargeRingSeconds: Double = 0.4
-    private let bargeConfirmTargetSamples = 12800
-    private let bargeConfirmMaxWait: TimeInterval = 0.45
+    // M1.7.11: verify on post-trigger audio only (1.0s, gray-zone extend to 1.8s); prefill stays for ASR refeed only.
+    private let bargeVerifyTargetSamples = 16000
+    private let bargeVerifyExtendSamples = 28800
+    private let bargeConfirmMinVerifySamples = 6400
+    private let bargeConfirmMaxWait: TimeInterval = 1.6
+    private let bargeVerifyExtendMaxWait: TimeInterval = 3.0
+    private let bargeSilenceAbortMs = 400
     private let bargeRejectCooldown: TimeInterval = 1.5
     private let bargeOwnerThreshold: Float = 0.55
+    private let bargeGrayZoneLow: Float = 0.42
     private let spkThreshold: Float = 0.55
+    private let spkAdaptThreshold: Float = 0.60
+    private let spkWindowSamples = 22400
+    private let spkWindowHop = 6400
+    private let spkMaxWindows = 5
 
     // ASR (asrLock guarded arrays; analyzer objects main/start-stop)
     private var analyzer: SpeechAnalyzer?
@@ -181,9 +195,28 @@ final class VoiceEngine {
         lock.lock(); sessionId = sid; lock.unlock()
     }
 
-    private func getOwnerEmbedding() -> [Float]? {
+    private func getOwnerTemplates() -> [[Float]]? {
         lock.lock(); defer { lock.unlock() }
-        return ownerEmbedding
+        return ownerTemplates
+    }
+
+    private func isVoiceprintDisabled() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return voiceprintDisabled
+    }
+
+    func setVoiceprintDisabled(_ enabled: Bool) {
+        lock.lock()
+        let changed = voiceprintDisabled != enabled
+        voiceprintDisabled = enabled
+        lock.unlock()
+        guard changed else { return }
+        log.log("LOOP: voiceprint disabled -> \(enabled)")
+        guard isRunning(), !isAudioSuspended() else { return }
+        let st = getState()
+        if st == .idle || st == .listening {
+            resumeListeningOrStandby(reason: "voiceprint disabled=\(enabled)")
+        }
     }
 
     private func getActiveTTSGen() -> Int {
@@ -303,7 +336,9 @@ final class VoiceEngine {
     private func clearBargeState() {
         bargeConfirming = false
         bargeAwaitingResult = false
+        bargeExtendUsed = false
         bargeCandidate = []
+        bargeVerifySamples = []
         bargeConfirmSilenceMs = 0
         bargeSpeechMs = 0
         speakingRing = []
@@ -324,10 +359,10 @@ final class VoiceEngine {
         engine.stop()
     }
 
-    func updateOwnerEmbedding(_ embedding: [Float]?) {
-        lock.lock(); ownerEmbedding = embedding; lock.unlock()
+    func updateOwnerTemplates(_ templates: [[Float]]?) {
+        lock.lock(); ownerTemplates = templates; lock.unlock()
         if isRunning() && !isAudioSuspended() {
-            resumeListeningOrStandby(reason: embedding == nil ? "owner cleared" : "owner updated")
+            resumeListeningOrStandby(reason: templates == nil ? "owner cleared" : "owner updated")
         }
     }
 
@@ -499,7 +534,7 @@ final class VoiceEngine {
             }
             return
         }
-        guard getOwnerEmbedding() != nil else {
+        guard getOwnerTemplates() != nil || isVoiceprintDisabled() else {
             if getState() != .idle {
                 transition(to: .idle, reason: "\(reason): owner not enrolled")
                 log.log("LOOP: owner not enrolled, waiting for enrollment")
@@ -548,15 +583,63 @@ final class VoiceEngine {
 
     private func computeEmbedding(_ samples: [Float]) -> [Float] {
         guard let extractor else { return [] }
+        spkLock.lock(); defer { spkLock.unlock() }
         let stream = extractor.createStream()
         stream.acceptWaveform(samples: samples, sampleRate: 16000)
         stream.inputFinished()
         return extractor.compute(stream: stream)
     }
 
+    // M1.7.11: max cosine over all owner templates and full + sliding-window embeddings of speech-only audio.
+    private func matchOwner(templates: [[Float]], speech: [Float], allowWindows: Bool) -> (score: Float, templateIndex: Int, embedding: [Float], windows: Int) {
+        guard speech.count >= 4000 else { return (0, 0, [], 0) }
+        var segments: [[Float]] = [speech]
+        if allowWindows && speech.count >= spkWindowSamples + spkWindowHop {
+            var start = 0
+            var count = 0
+            while start + spkWindowSamples <= speech.count && count < spkMaxWindows {
+                segments.append(Array(speech[start..<(start + spkWindowSamples)]))
+                start += spkWindowHop
+                count += 1
+            }
+        }
+        var best: Float = -1
+        var bestTemplate = 0
+        var bestEmb: [Float] = []
+        for seg in segments {
+            let emb = computeEmbedding(seg)
+            guard !emb.isEmpty else { continue }
+            for (ti, t) in templates.enumerated() {
+                let s = AudioUtil.cosineSimilarity(t, emb)
+                if s > best {
+                    best = s
+                    bestTemplate = ti
+                    bestEmb = emb
+                }
+            }
+        }
+        return (best < -0.99 ? 0 : best, bestTemplate, bestEmb, segments.count)
+    }
+
+    private func adaptOwnerTemplate(templates: [[Float]], templateIndex: Int, embedding: [Float]) {
+        guard templateIndex >= 0, templateIndex < templates.count,
+              embedding.count == VoiceprintStore.dimension else { return }
+        let old = templates[templateIndex]
+        var blended = [Float](repeating: 0, count: old.count)
+        for i in old.indices { blended[i] = old[i] * 0.85 + embedding[i] * 0.15 }
+        var updated = templates
+        updated[templateIndex] = VoiceprintStore.normalized(blended)
+        guard VoiceprintStore.saveTemplates(updated) else {
+            log.log("SPK: template adapt save failed")
+            return
+        }
+        lock.lock(); ownerTemplates = updated; lock.unlock()
+        log.log(String(format: "SPK: template adapted idx=%d n=%d score=%.3f", templateIndex, updated.count, AudioUtil.cosineSimilarity(old, embedding)))
+    }
+
     // MARK: - start / stop
 
-    func start(baseURL: String, cookie: String, userId: String, sessionId: String, ownerEmbedding: [Float]?) async -> Bool {
+    func start(baseURL: String, cookie: String, userId: String, sessionId: String, ownerTemplates: [[Float]]?) async -> Bool {
         guard !isRunning() else { return true }
         if isPlaybackOnly() {
             stopSpeech()
@@ -566,7 +649,7 @@ final class VoiceEngine {
         lock.lock()
         config = Config(baseURL: baseURL, cookie: cookie, userId: userId)
         self.sessionId = sessionId
-        self.ownerEmbedding = ownerEmbedding
+        self.ownerTemplates = ownerTemplates
         lock.unlock()
 
         let granted = await AudioUtil.requestMicPermission()
@@ -682,7 +765,7 @@ final class VoiceEngine {
             return false
         }
         startWatchdog()
-        if getOwnerEmbedding() == nil {
+        if getOwnerTemplates() == nil && !isVoiceprintDisabled() {
             transition(to: .idle, reason: "started: owner not enrolled")
             log.log("LOOP: started; owner not enrolled -> idle")
         } else {
@@ -1019,7 +1102,7 @@ final class VoiceEngine {
 
     // MARK: - enrollment (owner voiceprint sample)
 
-    func recordEnrollmentSample(maxDuration: TimeInterval = 20.0) async -> [Float]? {
+    func recordEnrollmentSample(maxDuration: TimeInterval = 20.0) async -> [[Float]]? {
         let st = getState()
         guard isRunning(), st == .idle || st == .listening else {
             log.log("LOOP: enroll requires running and idle/listening state (state=\(st.rawValue))")
@@ -1054,14 +1137,98 @@ final class VoiceEngine {
             log.log(String(format: "SPK: enrollment speech too short (dur=%.2fs)", dur))
             return nil
         }
-        let emb = computeEmbedding(captured.samples)
-        guard !emb.isEmpty else {
+        let trimmed: [Float]
+        if let r = trimSpeechBounds(captured.samples) {
+            trimmed = Array(captured.samples[r])
+        } else {
+            trimmed = captured.samples
+        }
+        let trimmedDur = Double(trimmed.count) / 16000.0
+        var templates: [[Float]] = []
+        if trimmedDur >= 6.0 {
+            let partLen = trimmed.count / 3
+            for i in 0..<3 {
+                let start = i * partLen
+                let end = i == 2 ? trimmed.count : (i + 1) * partLen
+                guard Double(end - start) / 16000.0 >= 2.0 else { continue }
+                let emb = computeEmbedding(Array(trimmed[start..<end]))
+                if !emb.isEmpty { templates.append(emb) }
+            }
+        }
+        if templates.isEmpty {
+            let emb = computeEmbedding(trimmed)
+            if !emb.isEmpty { templates = [emb] }
+        }
+        guard !templates.isEmpty else {
             log.log("SPK: embedding empty")
             return nil
         }
-        let norm = sqrt(emb.reduce(0) { $0 + $1 * $1 })
-        log.log(String(format: "SPK: passage embedding dim=%d norm=%.3f", emb.count, norm))
-        return emb
+        let norms = templates.map { String(format: "%.2f", sqrt($0.reduce(0) { $0 + $1 * $1 })) }.joined(separator: ",")
+        log.log(String(format: "SPK: enrollment templates=%d trimmed=%.2fs total=%.2fs dim=%d norm=%@", templates.count, trimmedDur, dur, templates[0].count, norms))
+        return templates
+    }
+
+    // Silero VAD segments start ~314 ms before speech; estimate the noise floor from that padding and trim
+    // leading/trailing non-speech so CAM++ sees speech-only audio (critical outdoors).
+    private func trimVADSegment(_ samples: [Float], blockSize: Int = 320) -> [Float] {
+        guard samples.count > 6400 else { return samples }
+        let noiseBlocks = min(12, samples.count / blockSize)
+        guard noiseBlocks >= 4 else { return samples }
+        var noiseSum = 0.0
+        for i in 0..<noiseBlocks {
+            noiseSum += rmsDb(samples, start: i * blockSize, end: (i + 1) * blockSize)
+        }
+        let noiseDb = noiseSum / Double(noiseBlocks)
+        var blocks: [Double] = []
+        blocks.reserveCapacity(samples.count / blockSize + 1)
+        var peak = -120.0
+        var i = 0
+        while i < samples.count {
+            let end = min(i + blockSize, samples.count)
+            let db = rmsDb(samples, start: i, end: end)
+            blocks.append(db)
+            if db > peak { peak = db }
+            i = end
+        }
+        let thr = max(noiseDb + 6.0, peak - 35.0)
+        guard let first = blocks.firstIndex(where: { $0 >= thr }),
+              let last = blocks.lastIndex(where: { $0 >= thr }) else { return samples }
+        let start = max(0, first - 2) * blockSize
+        let end = min(samples.count, min(blocks.count, last + 3) * blockSize)
+        guard end > start else { return samples }
+        return Array(samples[start..<end])
+    }
+
+    // 20 ms energy trim: drop leading/trailing non-speech (used for enrollment capture).
+    private func trimSpeechBounds(_ samples: [Float], blockSize: Int = 320) -> Range<Int>? {
+        guard !samples.isEmpty else { return nil }
+        var blocks: [Double] = []
+        blocks.reserveCapacity(samples.count / blockSize + 1)
+        var peak = -120.0
+        var i = 0
+        while i < samples.count {
+            let end = min(i + blockSize, samples.count)
+            let db = rmsDb(samples, start: i, end: end)
+            blocks.append(db)
+            if db > peak { peak = db }
+            i = end
+        }
+        let thr = max(-50.0, peak - 30.0)
+        guard let first = blocks.firstIndex(where: { $0 >= thr }),
+              let last = blocks.lastIndex(where: { $0 >= thr }) else { return nil }
+        let start = first * blockSize
+        let end = min(samples.count, (last + 1) * blockSize)
+        return start < end ? start..<end : nil
+    }
+
+    private func rmsDb(_ samples: [Float], start: Int, end: Int) -> Double {
+        var sum: Float = 0
+        for i in start..<end {
+            let v = samples[i]
+            sum += v * v
+        }
+        let rms = sqrt(sum / Float(max(end - start, 1)))
+        return 20.0 * log10(Double(max(rms, 1e-6)))
     }
 
     // MARK: - audioQueue data plane
@@ -1189,6 +1356,9 @@ final class VoiceEngine {
         }
 
         var anySpeech = false
+        var activeSpeech = false
+        var speechWindows: [Float] = []
+        let speechGateDb = (speakingNoiseFloorDb ?? -45.0) + 6.0
         var idx = 0
         while idx < samples.count {
             let end = min(idx + 512, samples.count)
@@ -1197,6 +1367,11 @@ final class VoiceEngine {
             if vad.isSpeechDetected() {
                 bargeSpeechMs += 32
                 anySpeech = true
+                // IsSpeechDetected stays true through the 0.8s silence hangover; keep only energetic speech windows for CAM++.
+                if rmsDb(window) >= speechGateDb {
+                    speechWindows.append(contentsOf: window)
+                    activeSpeech = true
+                }
             } else {
                 bargeSpeechMs = 0
             }
@@ -1224,17 +1399,22 @@ final class VoiceEngine {
 
         if bargeConfirming {
             bargeCandidate.append(contentsOf: samples)
-            if anySpeech {
+            bargeVerifySamples.append(contentsOf: speechWindows)
+            if activeSpeech {
                 bargeConfirmSilenceMs = 0
             } else {
                 bargeConfirmSilenceMs += Int(Double(samples.count) / 16000.0 * 1000)
             }
-            let cand = bargeCandidate
+            let verifyCount = bargeVerifySamples.count
             let waited = now.timeIntervalSince(bargeTriggerAt)
-            let silentAbort = bargeConfirmSilenceMs >= 250 && cand.count < bargeConfirmTargetSamples
-            if !bargeAwaitingResult, (cand.count >= bargeConfirmTargetSamples || waited >= bargeConfirmMaxWait || silentAbort) {
+            let target = bargeExtendUsed ? bargeVerifyExtendSamples : bargeVerifyTargetSamples
+            let maxWait = bargeExtendUsed ? bargeVerifyExtendMaxWait : bargeConfirmMaxWait
+            let silentAbort = bargeConfirmSilenceMs >= bargeSilenceAbortMs
+            if !bargeAwaitingResult, (verifyCount >= target || waited >= maxWait || silentAbort) {
                 bargeAwaitingResult = true
-                finishBargeConfirm(token: bargeToken, samples: cand, window: silentAbort ? "silence" : "window")
+                let cand = bargeCandidate
+                let useVerify = verifyCount >= bargeConfirmMinVerifySamples ? bargeVerifySamples : bargeCandidate
+                finishBargeConfirm(token: bargeToken, verify: useVerify, candidate: cand, window: silentAbort ? "silence" : "window")
             }
             return
         }
@@ -1245,55 +1425,95 @@ final class VoiceEngine {
               now >= bargeCooldownUntil else { return }
         bargeConfirming = true
         bargeAwaitingResult = false
+        bargeExtendUsed = false
         bargeToken += 1
         bargeTriggerAt = now
         bargeConfirmSilenceMs = 0
         bargeCandidate = speakingRing
-        log.log(String(format: "BARGE_CAND: in=%.1f dB floor=%.1f thr=%.1f vadMs=%d elapsed=%.2fs prefill=%.2fs", db, floorDb, thresholdDb, bargeSpeechMs, elapsed, Double(bargeCandidate.count) / 16000.0))
+        bargeVerifySamples = []
+        let prefillDur = Double(speakingRing.count) / 16000.0
+        log.log(String(format: "BARGE_CAND: in=%.1f dB floor=%.1f thr=%.1f vadMs=%d elapsed=%.2fs prefill=%.2fs", db, floorDb, thresholdDb, bargeSpeechMs, elapsed, prefillDur))
+        if isVoiceprintDisabled() {
+            bargeConfirming = false
+            bargeAwaitingResult = false
+            let cand = bargeCandidate
+            bargeCandidate = []
+            bargeVerifySamples = []
+            cancelChat()
+            stopSpeech()
+            pendingBargeSamples = cand
+            log.log("BARGE_IN: confirmed (voiceprint disabled) dur=\(String(format: "%.2f", Double(cand.count) / 16000.0))s")
+            transition(to: .listening, reason: "barge-in confirmed")
+            return
+        }
         pauseTTSForBargeConfirm(token: bargeToken)
     }
 
-    // audioQueue -> bargeQueue: CAM++ owner verification on the candidate segment.
-    private func finishBargeConfirm(token: Int, samples: [Float], window: String) {
-        let cand = samples
+    // audioQueue -> bargeQueue: CAM++ owner verification on post-trigger audio only (prefill is kept for ASR refeed).
+    private func finishBargeConfirm(token: Int, verify: [Float], candidate: [Float], window: String) {
+        let verifySamples = verify
+        let cand = candidate
         bargeQueue.async { [weak self] in
             guard let self else { return }
-            let dur = Double(cand.count) / 16000.0
-            guard let owner = self.getOwnerEmbedding() else {
+            let dur = Double(verifySamples.count) / 16000.0
+            if self.isVoiceprintDisabled() {
+                self.log.log(String(format: "BARGE_CONFIRM: dur=%.2fs window=%@ skipped (voiceprint disabled) -> PASS", dur, window))
+                self.handleBargeVerifyResult(token: token, score: 1.0, candidate: cand, disabled: true)
+                return
+            }
+            guard let templates = self.getOwnerTemplates(), !templates.isEmpty else {
                 self.log.log(String(format: "BARGE_CONFIRM: dur=%.2fs window=%@ -> REJECT reason=no owner", dur, window))
                 self.rejectBargeConfirm(token: token)
                 return
             }
-            let emb = self.computeEmbedding(cand)
-            guard !emb.isEmpty else {
+            let res = self.matchOwner(templates: templates, speech: verifySamples, allowWindows: true)
+            guard !res.embedding.isEmpty else {
                 self.log.log(String(format: "BARGE_CONFIRM: dur=%.2fs window=%@ -> REJECT reason=empty embedding", dur, window))
                 self.rejectBargeConfirm(token: token)
                 return
             }
-            let score = AudioUtil.cosineSimilarity(owner, emb)
-            let pass = score >= self.bargeOwnerThreshold
-            self.log.log(String(format: "BARGE_CONFIRM: dur=%.2fs window=%@ score=%.3f threshold=%.2f -> %@", dur, window, score, self.bargeOwnerThreshold, pass ? "PASS" : "REJECT"))
-            if pass {
-                self.commitBargeIn(token: token, samples: cand)
-            } else {
-                self.rejectBargeConfirm(token: token)
-            }
+            let pass = res.score >= self.bargeOwnerThreshold
+            let label = pass ? "PASS" : (res.score >= self.bargeGrayZoneLow ? "GRAY" : "REJECT")
+            self.log.log(String(format: "BARGE_CONFIRM: dur=%.2fs window=%@ score=%.3f tpl=%d thr=%.2f -> %@", dur, window, res.score, res.templateIndex, self.bargeOwnerThreshold, label))
+            self.handleBargeVerifyResult(token: token, score: res.score, candidate: cand, disabled: false)
         }
     }
 
-    private func commitBargeIn(token: Int, samples: [Float]) {
+    private func handleBargeVerifyResult(token: Int, score: Float, candidate: [Float], disabled: Bool) {
         audioQueue.async { [weak self] in
             guard let self else { return }
             guard self.bargeConfirming, self.bargeToken == token, self.getState() == .speaking else {
-                self.log.log("BARGE: confirm PASS discarded state=\(self.getState().rawValue)")
+                self.log.log("BARGE: confirm result discarded state=\(self.getState().rawValue)")
+                return
+            }
+            if disabled || score >= self.bargeOwnerThreshold {
+                self.bargeConfirming = false
+                self.bargeAwaitingResult = false
+                self.bargeExtendUsed = false
+                self.cancelChat()
+                self.stopSpeech()
+                self.pendingBargeSamples = candidate
+                let reason = disabled ? "voiceprint disabled" : String(format: "owner PASS score=%.3f", score)
+                self.log.log("BARGE_IN: confirmed (\(reason)) dur=\(String(format: "%.2f", Double(candidate.count) / 16000.0))s")
+                self.transition(to: .listening, reason: "barge-in confirmed")
+                return
+            }
+            if score >= self.bargeGrayZoneLow, !self.bargeExtendUsed, self.bargeConfirmSilenceMs < self.bargeSilenceAbortMs {
+                self.bargeExtendUsed = true
+                self.bargeAwaitingResult = false
+                self.bargeConfirmSilenceMs = 0
+                self.log.log(String(format: "BARGE_CONFIRM: gray-zone score=%.3f -> extend verify to 1.8s", score))
                 return
             }
             self.bargeConfirming = false
-            self.cancelChat()
-            self.stopSpeech()
-            self.pendingBargeSamples = samples
-            self.log.log("BARGE_IN: confirmed (owner PASS) dur=\(String(format: "%.2f", Double(samples.count) / 16000.0))s")
-            self.transition(to: .listening, reason: "barge-in confirmed")
+            self.bargeAwaitingResult = false
+            self.bargeExtendUsed = false
+            self.bargeCandidate = []
+            self.bargeVerifySamples = []
+            self.bargeConfirmSilenceMs = 0
+            self.bargeSpeechMs = 0
+            self.bargeCooldownUntil = Date().addingTimeInterval(self.bargeRejectCooldown)
+            self.resumeTTSAfterBargeReject(token: token)
         }
     }
 
@@ -1303,7 +1523,9 @@ final class VoiceEngine {
             guard self.bargeConfirming, self.bargeToken == token else { return }
             self.bargeConfirming = false
             self.bargeAwaitingResult = false
+            self.bargeExtendUsed = false
             self.bargeCandidate = []
+            self.bargeVerifySamples = []
             self.bargeConfirmSilenceMs = 0
             self.bargeSpeechMs = 0
             self.bargeCooldownUntil = Date().addingTimeInterval(self.bargeRejectCooldown)
@@ -1409,28 +1631,36 @@ final class VoiceEngine {
         log.log("LOOP: ASR final line = \"\(finalText)\"")
 
         let dur = Double(segment.count) / 16000.0
-        guard let owner = getOwnerEmbedding() else {
-            log.log(String(format: "SPK: gate REJECT (no owner enrolled) dur=%.2fs", dur))
-            resumeListeningOrStandby(reason: "speaker rejected (no owner)")
-            return
-        }
-        guard dur >= 0.8 else {
-            log.log(String(format: "SPK: gate REJECT speech too short dur=%.2fs", dur))
-            resumeListeningOrStandby(reason: "speaker rejected (short)")
-            return
-        }
-        let emb = computeEmbedding(segment)
-        guard !emb.isEmpty else {
-            log.log("SPK: embedding empty -> REJECT")
-            resumeListeningOrStandby(reason: "speaker rejected (empty embedding)")
-            return
-        }
-        let score = AudioUtil.cosineSimilarity(owner, emb)
-        log.log(String(format: "SPK: gate dur=%.2fs dim=%d score=%.3f threshold=%.2f -> %@", dur, emb.count, score, spkThreshold, score >= spkThreshold ? "PASS" : "REJECT"))
-        guard score >= spkThreshold else {
-            log.log("LOOP: speaker rejected, resume")
-            resumeListeningOrStandby(reason: "speaker rejected")
-            return
+        let speech = trimVADSegment(segment)
+        if isVoiceprintDisabled() {
+            log.log(String(format: "SPK: gate skipped (voiceprint disabled) dur=%.2fs speech=%.2fs", dur, Double(speech.count) / 16000.0))
+        } else {
+            guard let templates = getOwnerTemplates(), !templates.isEmpty else {
+                log.log(String(format: "SPK: gate REJECT (no owner enrolled) dur=%.2fs", dur))
+                resumeListeningOrStandby(reason: "speaker rejected (no owner)")
+                return
+            }
+            guard dur >= 0.8 else {
+                log.log(String(format: "SPK: gate REJECT speech too short dur=%.2fs", dur))
+                resumeListeningOrStandby(reason: "speaker rejected (short)")
+                return
+            }
+            let res = matchOwner(templates: templates, speech: speech.count >= bargeConfirmMinVerifySamples ? speech : segment, allowWindows: true)
+            guard !res.embedding.isEmpty else {
+                log.log("SPK: embedding empty -> REJECT")
+                resumeListeningOrStandby(reason: "speaker rejected (empty embedding)")
+                return
+            }
+            let speechDur = Double(speech.count) / 16000.0
+            log.log(String(format: "SPK: gate dur=%.2fs speech=%.2fs win=%d dim=%d score=%.3f tpl=%d threshold=%.2f -> %@", dur, speechDur, res.windows, res.embedding.count, res.score, res.templateIndex, spkThreshold, res.score >= spkThreshold ? "PASS" : "REJECT"))
+            guard res.score >= spkThreshold else {
+                log.log("LOOP: speaker rejected, resume")
+                resumeListeningOrStandby(reason: "speaker rejected")
+                return
+            }
+            if res.score >= spkAdaptThreshold, speechDur >= 1.5 {
+                adaptOwnerTemplate(templates: templates, templateIndex: res.templateIndex, embedding: res.embedding)
+            }
         }
 
         guard !finalText.isEmpty else {
@@ -1996,7 +2226,6 @@ final class VoiceEngine {
             }
         }
     }
-
 }
 
 private struct StreamingSpeechSegmenter {
