@@ -624,17 +624,30 @@ final class VoiceEngine {
     private func adaptOwnerTemplate(templates: [[Float]], templateIndex: Int, embedding: [Float]) {
         guard templateIndex >= 0, templateIndex < templates.count,
               embedding.count == VoiceprintStore.dimension else { return }
-        let old = templates[templateIndex]
-        var blended = [Float](repeating: 0, count: old.count)
-        for i in old.indices { blended[i] = old[i] * 0.85 + embedding[i] * 0.15 }
+        let oldN = VoiceprintStore.normalized(templates[templateIndex])
+        let embN = VoiceprintStore.normalized(embedding)
+        let sim = AudioUtil.cosineSimilarity(oldN, embN)
         var updated = templates
+        if templates.count < VoiceprintStore.maxTemplates && sim < 0.90 {
+            // Legacy single template / new acoustic condition: keep the old template and add this one.
+            updated.append(embN)
+            guard VoiceprintStore.saveTemplates(updated) else {
+                log.log("SPK: template add save failed")
+                return
+            }
+            lock.lock(); ownerTemplates = updated; lock.unlock()
+            log.log(String(format: "SPK: template added idx=%d n=%d sim=%.3f", updated.count - 1, updated.count, sim))
+            return
+        }
+        var blended = [Float](repeating: 0, count: oldN.count)
+        for i in oldN.indices { blended[i] = oldN[i] * 0.85 + embN[i] * 0.15 }
         updated[templateIndex] = VoiceprintStore.normalized(blended)
         guard VoiceprintStore.saveTemplates(updated) else {
             log.log("SPK: template adapt save failed")
             return
         }
         lock.lock(); ownerTemplates = updated; lock.unlock()
-        log.log(String(format: "SPK: template adapted idx=%d n=%d score=%.3f", templateIndex, updated.count, AudioUtil.cosineSimilarity(old, embedding)))
+        log.log(String(format: "SPK: template adapted idx=%d n=%d sim=%.3f", templateIndex, updated.count, sim))
     }
 
     // MARK: - start / stop
