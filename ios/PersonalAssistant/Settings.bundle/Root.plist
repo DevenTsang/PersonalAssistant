@@ -40,6 +40,16 @@
 		</dict>
 		<dict>
 			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>声纹</string>
+			<key>Key</key>
+			<string>pa.voiceprint_status</string>
+			<key>DefaultValue</key>
+			<string>未注册</string>
+		</dict>
+		<dict>
+			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
 			<string>声纹识别</string>

@@ -46,6 +46,7 @@ final class AppCoordinator: ObservableObject {
         static let legacyLoginState = "pa.settings.login_state"
         static let accountDisplay = "pa.account_display"
         static let actionLogout = "pa.settings.action_logout"
+        static let voiceprintStatus = "pa.voiceprint_status"
         static let logServerEnabled = "pa.log_server_enabled"
         static let preferPhoneMic = "pa.prefer_phone_mic"
         static let installInitialized = "pa.install_initialized"
@@ -122,6 +123,7 @@ final class AppCoordinator: ObservableObject {
         } else {
             defaults.removeObject(forKey: SettingsKeys.accountDisplay)
         }
+        syncVoiceprintStatus()
         auth.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in self?.refreshAuthState() }
         }.store(in: &cancellables)
@@ -134,6 +136,15 @@ final class AppCoordinator: ObservableObject {
             defaults.set(Self.userId, forKey: SettingsKeys.accountDisplay)
         } else {
             defaults.removeObject(forKey: SettingsKeys.accountDisplay)
+        }
+    }
+
+    private func syncVoiceprintStatus() {
+        let defaults = UserDefaults.standard
+        let count = VoiceprintStore.loadTemplates()?.count ?? 0
+        let status = count > 0 ? "已注册（\(count) 段）" : "未注册"
+        if defaults.string(forKey: SettingsKeys.voiceprintStatus) != status {
+            defaults.set(status, forKey: SettingsKeys.voiceprintStatus)
         }
     }
 
@@ -298,6 +309,7 @@ final class AppCoordinator: ObservableObject {
             hasVoiceprint = has
             log.log("APP: voiceprint state changed hasVoiceprint=\(has)")
         }
+        syncVoiceprintStatus()
     }
 
     func requestMicPermission() async {
@@ -452,6 +464,7 @@ final class AppCoordinator: ObservableObject {
         }
         hasVoiceprint = true
         engine.updateOwnerTemplates(templates)
+        syncVoiceprintStatus()
         enrollMessage = ""
         notice = ""
         log.log("APP: owner voiceprint saved (templates=\(templates.count), dim=\(VoiceprintStore.dimension))")
@@ -462,6 +475,7 @@ final class AppCoordinator: ObservableObject {
         VoiceprintStore.delete()
         hasVoiceprint = false
         engine.updateOwnerTemplates(nil)
+        syncVoiceprintStatus()
         log.log("APP: owner voiceprint deleted")
     }
 
