@@ -11,7 +11,7 @@ struct RootView: View {
             } else if app.hasVoiceprint || !app.voiceprintEnabled {
                 MainVoiceView()
             } else {
-                OnboardingView()
+                VoiceprintEnrollmentView()
             }
         }
         .onChange(of: scenePhase) { _, phase in
