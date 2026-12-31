@@ -1740,7 +1740,8 @@ final class VoiceEngine {
             if status == 401 { log.log("SSE: 401 未登录或 cookie 过期，请重新 Keycloak 登录") }
             return false
         } catch {
-            log.log("SSE: create session error \(error.localizedDescription)")
+            let ns = error as NSError
+            log.log("SSE: create session error \(ns.domain) \(ns.code) \(ns.localizedDescription)")
             return false
         }
     }
@@ -1890,7 +1891,8 @@ final class VoiceEngine {
                 log.log("SSE: cancelled")
                 return
             }
-            log.log("SSE: error \(error.localizedDescription)")
+            let ns = error as NSError
+            log.log("SSE: error \(ns.domain) \(ns.code) \(ns.localizedDescription)")
         }
         if Task.isCancelled { return }
         guard isRunning() else { return }

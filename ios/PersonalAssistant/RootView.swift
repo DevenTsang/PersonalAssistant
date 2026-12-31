@@ -37,9 +37,9 @@ struct LoginGateView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                WebLoginView(url: URL(string: AppCoordinator.baseURL + "/auth/login/keycloak")!, model: model, log: app.log) {
+                WebLoginView(url: URL(string: AppCoordinator.baseURL + "/auth/login/keycloak")!, model: model, log: app.log) { uid in
                     Task {
-                        await app.auth.captureCookies()
+                        await app.auth.captureCookies(resolvedUserId: uid)
                         app.refreshAuthState()
                     }
                 }

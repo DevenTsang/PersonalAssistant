@@ -70,7 +70,8 @@ enum ChatHistoryStore {
             log.log("HISTORY: parsed events=\(events.count) turns=\(turns.count)")
             return ChatHistoryResult(sessionId: sid, turns: turns)
         } catch {
-            log.log("HISTORY: fetch error \(error.localizedDescription)")
+            let ns = error as NSError
+            log.log("HISTORY: fetch error \(ns.domain) \(ns.code) \(ns.localizedDescription)")
             return nil
         }
     }
