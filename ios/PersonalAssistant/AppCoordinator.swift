@@ -32,6 +32,7 @@ final class VoiceLiveModel: ObservableObject {
 final class AppCoordinator: ObservableObject {
     static let shared = AppCoordinator()
     static let baseURL = "https://deventsang.dynv6.net:7902"
+    static let quickActionEnrollVoiceprint = "com.deven.personalassistant.enrollVoiceprint"
     static let legacyUserId = "user@mate.local"
     static let enrollmentPassage = "今天天气不错，我准备去公园散步，看看绿树和花草，听听小鸟唱歌。走累了就在湖边坐一会儿，喝杯热茶，再慢慢走回家，整理今天的笔记。"
     // M1.7.12: account-derived fixed session id (never random, never stored, independent of login state).
@@ -521,6 +522,11 @@ final class AppCoordinator: ObservableObject {
         live.level = 0
         live.liveTranscript = ""
         log.log("APP: voice stopped (\(reason))")
+    }
+
+    func requestOpenVoiceprintEnrollment(source: String) {
+        log.log("APP: quick action open voiceprint enrollment (\(source)) loggedIn=\(isLoggedIn) hasVoiceprint=\(hasVoiceprint)")
+        showEnrollment = true
     }
 
     func requestStartFromVocalShortcut() {

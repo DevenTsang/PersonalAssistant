@@ -75,6 +75,10 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         ITSAppUsesNonExemptEncryption: false
+        UIApplicationShortcutItems:
+          - UIApplicationShortcutItemType: com.deven.personalassistant.enrollVoiceprint
+            UIApplicationShortcutItemTitle: 注册声纹
+            UIApplicationShortcutItemIconSymbolName: waveform
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.deven.personalassistant

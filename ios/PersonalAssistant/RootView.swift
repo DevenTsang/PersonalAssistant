@@ -14,7 +14,7 @@ struct RootView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .task { await app.performFreshInstallResetIfNeeded() }
                 }
-            } else if app.showEnrollment && app.hasVoiceprint {
+            } else if app.showEnrollment {
                 VoiceprintEnrollmentView()
             } else if app.hasVoiceprint || !app.voiceprintEnabled {
                 MainVoiceView()

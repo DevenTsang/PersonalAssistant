@@ -36,6 +36,7 @@ PRONUNCIATION_FILES = [
 ]
 RESERVED_ROOT_DIRS = {"Resources", "__MACOSX"}
 INTENT_ACTIONS = ("StartVoiceAssistantIntent", "StartVoiceWakeIntent", "StartVoiceMayMayIntent")
+QUICK_ACTION_ENROLL = "com.deven.personalassistant.enrollVoiceprint"
 ARM64_CPU_TYPE = 0x0100000C
 FAT_MAGIC = 0xCAFEBABE
 FAT_CIGAM = 0xBEBAFECA
@@ -150,6 +151,12 @@ def validate(ipa_path: str, skip_models: bool, require_kws: bool) -> list[str]:
             errors.append(f"CFBundleIconName should be AppIcon, got {info.get('CFBundleIconName')!r}")
         if prefix + "Assets.car" not in names:
             errors.append("Assets.car missing in app bundle (AppIcon.icon was not compiled)")
+        shortcut_items = info.get("UIApplicationShortcutItems") or []
+        shortcut_types = [
+            str(i.get("UIApplicationShortcutItemType", "")) for i in shortcut_items if isinstance(i, dict)
+        ]
+        if QUICK_ACTION_ENROLL not in shortcut_types:
+            errors.append(f"Info.plist UIApplicationShortcutItems missing {QUICK_ACTION_ENROLL}")
 
         # 3. models
         if not skip_models:
