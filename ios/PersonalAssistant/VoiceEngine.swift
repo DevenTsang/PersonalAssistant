@@ -493,7 +493,7 @@ final class VoiceEngine {
             playbackEngine.connect(playbackPlayer, to: playbackEngine.mainMixerNode, format: playbackFormat)
             playbackPlayerAttached = true
         }
-        configureVoiceProcessing(playbackEngine.inputNode, enabled: !isHFPRoute(session.currentRoute), label: "REPLAY: ")
+        configureVoiceProcessing(playbackEngine.inputNode, enabled: shouldUseVPIO(session.currentRoute), label: "REPLAY: ")
         playbackEngine.prepare()
         do {
             try playbackEngine.start()
@@ -705,24 +705,21 @@ final class VoiceEngine {
         let embN = VoiceprintStore.normalized(embedding)
         let sim = AudioUtil.cosineSimilarity(oldN, embN)
         var updated = templates
-        if templates.count < VoiceprintStore.maxTemplates && sim < 0.90 {
-            // Legacy single template / new acoustic condition: keep the old template and add this one.
-            updated.append(embN)
-            guard VoiceprintStore.saveTemplates(updated) else {
-                log.log("SPK: template add save failed")
-                return
-            }
-            lock.lock(); ownerTemplates = updated; lock.unlock()
-            log.log(String(format: "SPK: template added idx=%d n=%d sim=%.3f", updated.count - 1, updated.count, sim))
+        if templates.count < VoiceprintStore.maxTemplates && sim < 0.90,
+           let merged = VoiceprintStore.addTemplate(embN, isHeadsetInput: isBTInputActive()) {
+            // New acoustic condition: keep the old template and add this one to the matching route's slot (phone ≤2, headset 1).
+            lock.lock(); ownerTemplates = merged; lock.unlock()
+            log.log(String(format: "SPK: template added idx=%d n=%d sim=%.3f mic=%@", merged.count - 1, merged.count, sim, isBTInputActive() ? "HFP" : "builtin"))
             return
         }
         var blended = [Float](repeating: 0, count: oldN.count)
         for i in oldN.indices { blended[i] = oldN[i] * 0.85 + embN[i] * 0.15 }
-        updated[templateIndex] = VoiceprintStore.normalized(blended)
-        guard VoiceprintStore.saveTemplates(updated) else {
+        let blendedN = VoiceprintStore.normalized(blended)
+        guard VoiceprintStore.updateTemplate(at: templateIndex, embedding: blendedN) else {
             log.log("SPK: template adapt save failed")
             return
         }
+        updated[templateIndex] = blendedN
         lock.lock(); ownerTemplates = updated; lock.unlock()
         log.log(String(format: "SPK: template adapted idx=%d n=%d sim=%.3f", templateIndex, updated.count, sim))
     }
@@ -914,6 +911,15 @@ final class VoiceEngine {
         route.inputs.contains { $0.portType == .bluetoothHFP } || route.outputs.contains { $0.portType == .bluetoothHFP }
     }
 
+    // VPIO only works on the built-in mic/speaker path: on HFP it renegotiates the link (silent playback on non-AirPods headsets),
+    // and with A2DP output the system drops the route back to the built-in speaker (observed with FreeBuds 5i).
+    private func shouldUseVPIO(_ route: AVAudioSessionRouteDescription) -> Bool {
+        if isHFPRoute(route) { return false }
+        if route.outputs.contains(where: { $0.portType == .bluetoothA2DP }) { return false }
+        if isPreferBuiltInMic() && hasBluetoothHeadset(AVAudioSession.sharedInstance()) { return false }
+        return route.inputs.contains { $0.portType == .builtInMic }
+    }
+
     private func hasBluetoothHeadset(_ session: AVAudioSession) -> Bool {
         let route = session.currentRoute
         if route.outputs.contains(where: { $0.portType == .bluetoothA2DP || $0.portType == .bluetoothHFP }) { return true }
@@ -925,6 +931,11 @@ final class VoiceEngine {
     // playAndRecord + .voiceChat + .allowBluetoothHFP forces output back to the built-in speaker once input is built-in.
     private func configureSessionCategory(_ session: AVAudioSession) throws {
         let phoneMicWithBT = isPreferBuiltInMic() && hasBluetoothHeadset(session)
+        if !phoneMicWithBT && session.preferredInput?.portType == .builtInMic {
+            // Clear a stale built-in preference before re-selecting the category, otherwise the session stays on built-in mic + speaker.
+            try? session.setPreferredInput(nil)
+            log.log("LOOP: prefer phone mic cleared before category change")
+        }
         if phoneMicWithBT {
             try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
         } else {
@@ -1017,7 +1028,7 @@ final class VoiceEngine {
         }
         engine.disconnectNodeOutput(player)
         engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
-        configureVoiceProcessing(engine.inputNode, enabled: !isHFPRoute(session.currentRoute))
+        configureVoiceProcessing(engine.inputNode, enabled: shouldUseVPIO(session.currentRoute))
         return configureTapAndStart(prefix: prefix)
     }
 
@@ -1100,7 +1111,7 @@ final class VoiceEngine {
             self?.converterSrcRate = 0
             self?.agcGain = 1.0
         }
-        configureVoiceProcessing(engine.inputNode, enabled: !isHFPRoute(AVAudioSession.sharedInstance().currentRoute))
+        configureVoiceProcessing(engine.inputNode, enabled: shouldUseVPIO(AVAudioSession.sharedInstance().currentRoute))
         if configureTapAndStart(prefix: "restart#\(restartAttempts)") {
             log.log("LOOP: engine restarted, engine.isRunning=\(engine.isRunning)")
         }
@@ -1149,7 +1160,7 @@ final class VoiceEngine {
         refreshBTInputActive()
         applyPreferredInput()
         guard isRunning(), !isAudioSuspended(), getState() != .suspended else { return }
-        let vpioMismatch = engine.inputNode.isVoiceProcessingEnabled == isHFPRoute(session.currentRoute)
+        let vpioMismatch = engine.inputNode.isVoiceProcessingEnabled != shouldUseVPIO(session.currentRoute)
         if reason == .oldDeviceUnavailable || reason == .newDeviceAvailable || reason == .routeConfigurationChange || vpioMismatch {
             scheduleEngineRestart(reason: vpioMismatch ? "route change \(reason.rawValue) vpio" : "route change \(reason.rawValue)")
         }
@@ -1242,12 +1253,32 @@ final class VoiceEngine {
 
     // MARK: - enrollment (owner voiceprint sample)
 
-    func recordEnrollmentSample(maxDuration: TimeInterval = 20.0) async -> [[Float]]? {
+    enum EnrollmentMic {
+        case phone, headset
+    }
+
+    func recordEnrollmentSample(mic: EnrollmentMic = .phone, maxDuration: TimeInterval = 20.0) async -> [[Float]]? {
         let st = getState()
         guard isRunning(), st == .idle || st == .listening else {
             log.log("LOOP: enroll requires running and idle/listening state (state=\(st.rawValue))")
             return nil
         }
+        let route = AVAudioSession.sharedInstance().currentRoute
+        let hfp = route.inputs.contains { $0.portType == .bluetoothHFP }
+        let builtIn = route.inputs.contains { $0.portType == .builtInMic }
+        switch mic {
+        case .phone:
+            guard builtIn, !hfp else {
+                log.log("SPK: enroll(phone) rejected, current input is not the built-in mic (hfp=\(hfp))")
+                return nil
+            }
+        case .headset:
+            guard hfp else {
+                log.log("SPK: enroll(headset) rejected, current input is not BluetoothHFP (builtIn=\(builtIn))")
+                return nil
+            }
+        }
+        let micTag = mic == .headset ? "headset" : "phone"
         transition(to: .enrolling, reason: "enroll owner passage")
         audioQueue.sync {
             self.enrollBuffer = []
@@ -1255,7 +1286,7 @@ final class VoiceEngine {
             self.enrollLastSpeechAt = Date.distantPast
             self.enrollSilenceDone = false
         }
-        log.log(String(format: "SPK: enroll recording passage max %.1fs ...", maxDuration))
+        log.log(String(format: "SPK: enroll(%@) recording passage max %.1fs ...", micTag, maxDuration))
         let t0 = Date()
         while Date().timeIntervalSince(t0) < maxDuration {
             try? await Task.sleep(for: .milliseconds(100))
@@ -1284,28 +1315,15 @@ final class VoiceEngine {
             trimmed = captured.samples
         }
         let trimmedDur = Double(trimmed.count) / 16000.0
-        var templates: [[Float]] = []
-        if trimmedDur >= 6.0 {
-            let partLen = trimmed.count / 3
-            for i in 0..<3 {
-                let start = i * partLen
-                let end = i == 2 ? trimmed.count : (i + 1) * partLen
-                guard Double(end - start) / 16000.0 >= 2.0 else { continue }
-                let emb = computeEmbedding(Array(trimmed[start..<end]))
-                if !emb.isEmpty { templates.append(emb) }
-            }
-        }
-        if templates.isEmpty {
-            let emb = computeEmbedding(trimmed)
-            if !emb.isEmpty { templates = [emb] }
-        }
-        guard !templates.isEmpty else {
+        // One recording = one template (phone slots are capped at 2, slot 3 is reserved for the headset mic).
+        let emb = computeEmbedding(trimmed)
+        guard !emb.isEmpty else {
             log.log("SPK: embedding empty")
             return nil
         }
-        let norms = templates.map { String(format: "%.2f", sqrt($0.reduce(0) { $0 + $1 * $1 })) }.joined(separator: ",")
-        log.log(String(format: "SPK: enrollment templates=%d trimmed=%.2fs total=%.2fs dim=%d norm=%@", templates.count, trimmedDur, dur, templates[0].count, norms))
-        return templates
+        let norm = sqrt(emb.reduce(0) { $0 + $1 * $1 })
+        log.log(String(format: "SPK: enrollment mic=%@ templates=1 trimmed=%.2fs total=%.2fs dim=%d norm=%.2f", micTag, trimmedDur, dur, emb.count, norm))
+        return [emb]
     }
 
     // Silero VAD segments start ~314 ms before speech; estimate the noise floor from that padding and trim
@@ -1792,7 +1810,7 @@ final class VoiceEngine {
                 return
             }
             let speechDur = Double(speech.count) / 16000.0
-            log.log(String(format: "SPK: gate dur=%.2fs speech=%.2fs win=%d dim=%d score=%.3f tpl=%d threshold=%.2f -> %@", dur, speechDur, res.windows, res.embedding.count, res.score, res.templateIndex, spkThreshold, res.score >= spkThreshold ? "PASS" : "REJECT"))
+            log.log(String(format: "SPK: gate dur=%.2fs speech=%.2fs win=%d dim=%d score=%.3f tpl=%d threshold=%.2f mic=%@ n=%d -> %@", dur, speechDur, res.windows, res.embedding.count, res.score, res.templateIndex, spkThreshold, isBTInputActive() ? "HFP" : "builtin", templates.count, res.score >= spkThreshold ? "PASS" : "REJECT"))
             guard res.score >= spkThreshold else {
                 log.log("LOOP: speaker rejected, resume")
                 resumeListeningOrStandby(reason: "speaker rejected")

@@ -45,6 +45,7 @@ final class AppCoordinator: ObservableObject {
 
     enum SettingsKeys {
         static let resetVoiceprint = "pa.settings.reset_voiceprint"
+        static let enrollHeadsetVoiceprint = "pa.settings.enroll_headset_voiceprint"
         static let voiceprintEnabled = "pa.settings.voiceprint_enabled"
         static let disableVoiceprintLegacy = "pa.settings.disable_voiceprint"
         static let legacyLoginState = "pa.settings.login_state"
@@ -65,6 +66,7 @@ final class AppCoordinator: ObservableObject {
     @Published var isLoggedIn = false
     @Published var freshInstallResetDone = true
     @Published var hasVoiceprint = false
+    @Published var showHeadsetEnrollment = false
     @Published var voiceprintEnabled = true
     @Published var micGranted = false
     @Published var micDenied = false
@@ -153,8 +155,16 @@ final class AppCoordinator: ObservableObject {
 
     private func syncVoiceprintStatus() {
         let defaults = UserDefaults.standard
-        let count = VoiceprintStore.loadTemplates()?.count ?? 0
-        let status = count > 0 ? "已注册（\(count) 段）" : "未注册"
+        let phone = VoiceprintStore.loadPhoneTemplates()?.count ?? 0
+        let headset = VoiceprintStore.loadHeadsetTemplates()?.count ?? 0
+        let status: String
+        if phone == 0 && headset == 0 {
+            status = "未注册"
+        } else if headset > 0 {
+            status = "已注册（手机 \(phone) · 耳机 \(headset)）"
+        } else {
+            status = "已注册（手机 \(phone)）"
+        }
         if defaults.string(forKey: SettingsKeys.voiceprintStatus) != status {
             defaults.set(status, forKey: SettingsKeys.voiceprintStatus)
         }
@@ -282,6 +292,15 @@ final class AppCoordinator: ObservableObject {
             defaults.set(false, forKey: SettingsKeys.resetVoiceprint)
             log.log("SETTINGS: voiceprint reset requested from system Settings")
             await clearVoiceprint()
+        }
+        if defaults.bool(forKey: SettingsKeys.enrollHeadsetVoiceprint) {
+            defaults.set(false, forKey: SettingsKeys.enrollHeadsetVoiceprint)
+            if isLoggedIn && hasVoiceprint {
+                showHeadsetEnrollment = true
+                log.log("SETTINGS: headset voiceprint enroll requested from system Settings")
+            } else {
+                log.log("SETTINGS: headset voiceprint enroll skipped loggedIn=\(isLoggedIn) hasVoiceprint=\(hasVoiceprint)")
+            }
         }
         if defaults.bool(forKey: SettingsKeys.actionLogout) {
             defaults.set(false, forKey: SettingsKeys.actionLogout)
@@ -532,28 +551,65 @@ final class AppCoordinator: ObservableObject {
             }
         }
         enrollMessage = "正在录音，请朗读上面这段话…"
-        guard let templates = await engine.recordEnrollmentSample(), !templates.isEmpty,
-              templates.allSatisfy({ $0.count == VoiceprintStore.dimension }) else {
-            enrollMessage = "朗读时间太短，请重试"
+        guard let templates = await engine.recordEnrollmentSample(mic: .phone), let template = templates.first,
+              template.count == VoiceprintStore.dimension else {
+            enrollMessage = "录制失败：请用手机麦克风朗读（勿连接蓝牙耳机麦克风）"
             log.log("APP: owner enrollment failed")
             return
         }
-        guard VoiceprintStore.saveTemplates(templates) else {
+        guard VoiceprintStore.savePhoneTemplates([template]) else {
             enrollMessage = "声纹保存失败"
             return
         }
+        let merged = VoiceprintStore.loadTemplates() ?? [template]
         hasVoiceprint = true
-        engine.updateOwnerTemplates(templates)
+        engine.updateOwnerTemplates(merged)
         syncVoiceprintStatus()
         enrollMessage = ""
         notice = ""
-        log.log("APP: owner voiceprint saved (templates=\(templates.count), dim=\(VoiceprintStore.dimension))")
+        log.log("APP: owner voiceprint saved (phone=\(VoiceprintStore.loadPhoneTemplates()?.count ?? 0) headset=\(VoiceprintStore.loadHeadsetTemplates()?.count ?? 0) dim=\(VoiceprintStore.dimension))")
+    }
+
+    func enrollHeadset() async {
+        guard !isEnrolling else { return }
+        isEnrolling = true
+        enrollMessage = "准备录音…"
+        defer { isEnrolling = false }
+        if !voiceRunning {
+            let sid = currentSessionId
+            let ok = await engine.start(baseURL: Self.baseURL, cookie: auth.cookieHeader, userId: currentUserId, sessionId: sid, ownerTemplates: nil)
+            voiceRunning = ok
+            guard ok else {
+                enrollMessage = "语音引擎启动失败"
+                return
+            }
+        }
+        enrollMessage = "正在录音，请朗读上面这段话…"
+        guard let templates = await engine.recordEnrollmentSample(mic: .headset), let template = templates.first,
+              template.count == VoiceprintStore.dimension else {
+            enrollMessage = "录制失败：请连接蓝牙耳机并关闭「蓝牙耳机时使用手机麦克风」后重试"
+            log.log("APP: headset enrollment failed")
+            return
+        }
+        guard VoiceprintStore.saveHeadsetTemplate(template) else {
+            enrollMessage = "声纹保存失败"
+            return
+        }
+        let merged = VoiceprintStore.loadTemplates() ?? [template]
+        hasVoiceprint = true
+        engine.updateOwnerTemplates(merged)
+        syncVoiceprintStatus()
+        enrollMessage = ""
+        notice = ""
+        showHeadsetEnrollment = false
+        log.log("APP: headset voiceprint saved (phone=\(VoiceprintStore.loadPhoneTemplates()?.count ?? 0) headset=1 dim=\(VoiceprintStore.dimension))")
     }
 
     func clearVoiceprint() async {
         await stopVoice(reason: "clear voiceprint")
         VoiceprintStore.delete()
         hasVoiceprint = false
+        showHeadsetEnrollment = false
         engine.updateOwnerTemplates(nil)
         syncVoiceprintStatus()
         log.log("APP: owner voiceprint deleted")
@@ -561,6 +617,7 @@ final class AppCoordinator: ObservableObject {
 
     func logout() async {
         // Clear WKWebView cookies before flipping isLoggedIn so the login gate loads a clean Keycloak flow.
+        showHeadsetEnrollment = false
         await SessionAuth.clearWebCookies()
         auth.clear()
         isLoggedIn = false
