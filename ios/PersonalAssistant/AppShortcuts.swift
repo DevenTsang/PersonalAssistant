@@ -1,6 +1,6 @@
 import UIKit
 
-// M1.7.24: Home Screen quick action (long-press icon) -> scene delegate callbacks.
+// M1.7.29: Home Screen quick action (long-press icon) -> scene delegate callbacks.
 // SwiftUI owns the window; only the delegate class is provided (Apple UIApplicationDelegateAdaptor doc).
 @MainActor
 final class AppDelegate: NSObject, UIApplicationDelegate {
