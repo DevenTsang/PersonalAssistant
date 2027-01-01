@@ -579,6 +579,7 @@ final class AppCoordinator: ObservableObject {
         engine.updateOwnerTemplates(merged)
         syncVoiceprintStatus()
         enrollMessage = ""
+        showEnrollment = false
         notice = "已保存到「\(slot.title)」"
         log.log("APP: voiceprint slot saved slot=\(slot.rawValue) filled=\(VoiceprintStore.filledSlots().map { $0.rawValue }.joined(separator: ",")) templates=\(merged.count) dim=\(VoiceprintStore.dimension)")
     }
