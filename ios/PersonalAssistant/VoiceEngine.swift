@@ -705,13 +705,6 @@ final class VoiceEngine {
         let embN = VoiceprintStore.normalized(embedding)
         let sim = AudioUtil.cosineSimilarity(oldN, embN)
         var updated = templates
-        if templates.count < VoiceprintStore.maxTemplates && sim < 0.90,
-           let merged = VoiceprintStore.addTemplate(embN, isHeadsetInput: isBTInputActive()) {
-            // New acoustic condition: keep the old template and add this one to the matching route's slot (phone ≤2, headset 1).
-            lock.lock(); ownerTemplates = merged; lock.unlock()
-            log.log(String(format: "SPK: template added idx=%d n=%d sim=%.3f mic=%@", merged.count - 1, merged.count, sim, isBTInputActive() ? "HFP" : "builtin"))
-            return
-        }
         var blended = [Float](repeating: 0, count: oldN.count)
         for i in oldN.indices { blended[i] = oldN[i] * 0.85 + embN[i] * 0.15 }
         let blendedN = VoiceprintStore.normalized(blended)
@@ -721,7 +714,7 @@ final class VoiceEngine {
         }
         updated[templateIndex] = blendedN
         lock.lock(); ownerTemplates = updated; lock.unlock()
-        log.log(String(format: "SPK: template adapted idx=%d n=%d sim=%.3f", templateIndex, updated.count, sim))
+        log.log(String(format: "SPK: template adapted idx=%d n=%d sim=%.3f mic=%@", templateIndex, updated.count, sim, isBTInputActive() ? "HFP" : "builtin"))
     }
 
     // M1.7.23: identity may resolve after the engine started (legacy upgrade); refresh config/session without restarting audio.

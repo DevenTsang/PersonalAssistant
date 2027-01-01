@@ -66,55 +66,15 @@
 			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
-			<string>重新注册声纹</string>
+			<string>声纹注册</string>
 			<key>Key</key>
-			<string>pa.settings.reset_voiceprint</string>
+			<string>pa.settings.open_voiceprint_enroll</string>
 			<key>DefaultValue</key>
 			<false/>
 			<key>TrueValue</key>
 			<true/>
 			<key>FalseValue</key>
 			<false/>
-			<key>TrueConfirmationPrompt</key>
-			<dict>
-				<key>Type</key>
-				<string>PSConfirmationPrompt</string>
-				<key>Title</key>
-				<string>重新注册声纹</string>
-				<key>Prompt</key>
-				<string>将删除本机已保存的声纹，并回到 Mate 的声纹注册页重新朗读。确定继续？</string>
-				<key>ConfirmText</key>
-				<string>删除并重新注册</string>
-				<key>DenyText</key>
-				<string>取消</string>
-			</dict>
-		</dict>
-		<dict>
-			<key>Type</key>
-			<string>PSToggleSwitchSpecifier</string>
-			<key>Title</key>
-			<string>录制耳机声纹</string>
-			<key>Key</key>
-			<string>pa.settings.enroll_headset_voiceprint</string>
-			<key>DefaultValue</key>
-			<false/>
-			<key>TrueValue</key>
-			<true/>
-			<key>FalseValue</key>
-			<false/>
-			<key>TrueConfirmationPrompt</key>
-			<dict>
-				<key>Type</key>
-				<string>PSConfirmationPrompt</string>
-				<key>Title</key>
-				<string>录制耳机声纹</string>
-				<key>Prompt</key>
-				<string>请连接蓝牙耳机并关闭「蓝牙耳机时使用手机麦克风」；回到 Mate 后按提示朗读一次，为耳机麦克风补充 1 个声纹模板（保留手机声纹）。</string>
-				<key>ConfirmText</key>
-				<string>开始录制</string>
-				<key>DenyText</key>
-				<string>取消</string>
-			</dict>
 		</dict>
 		<dict>
 			<key>Type</key>

@@ -1,107 +1,101 @@
 import Foundation
 
-/// Keychain-persisted owner voiceprint templates: phone-mic slots (≤2) in "owner" and one headset-mic slot in "owner_headset".
-/// Legacy data stored up to 3 phone chunks in "owner"; reads are capped to the 2 phone slots.
+/// Keychain-persisted owner voiceprint slots: 手机麦1 / 手机麦2 / 耳机麦, one 192-d CAM++ embedding each.
+/// A slot is replaced only by a successful re-recording (saveTemplate). Legacy "owner" data (up to 3 phone chunks) migrates to 手机麦1/手机麦2.
 enum VoiceprintStore {
-    static let service = "com.deven.personalassistant.voiceprint"
-    static let account = "owner"
-    static let headsetAccount = "owner_headset"
-    static let dimension = 192
-    static let maxPhoneTemplates = 2
-    static let maxHeadsetTemplates = 1
-    static let maxTemplates = 3
+    enum Slot: String, CaseIterable {
+        case phone1, phone2, headset
 
-    private static func encode(_ templates: [[Float]]) -> Data {
-        let flat = templates.flatMap { $0 }
-        return flat.withUnsafeBufferPointer { Data(buffer: $0) }
+        var title: String {
+            switch self {
+            case .phone1: return "手机麦1"
+            case .phone2: return "手机麦2"
+            case .headset: return "耳机麦"
+            }
+        }
     }
 
-    private static func decode(_ data: Data?, limit: Int) -> [[Float]]? {
+    static let service = "com.deven.personalassistant.voiceprint"
+    static let legacyAccount = "owner"
+    static let dimension = 192
+    static let maxTemplates = Slot.allCases.count
+
+    private static func account(for slot: Slot) -> String {
+        switch slot {
+        case .phone1: return "owner_phone1"
+        case .phone2: return "owner_phone2"
+        case .headset: return "owner_headset"
+        }
+    }
+
+    private static func encode(_ embedding: [Float]) -> Data {
+        embedding.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
+
+    private static func decodeSingle(_ data: Data?) -> [Float]? {
         guard let data else { return nil }
         let stride = dimension * MemoryLayout<Float>.size
-        guard data.count >= stride, data.count % stride == 0 else { return nil }
+        guard data.count == stride else { return nil }
+        return data.withUnsafeBytes { raw in Array(raw.bindMemory(to: Float.self)) }
+    }
+
+    private static func decodeMany(_ data: Data?, limit: Int) -> [[Float]] {
+        guard let data else { return [] }
+        let stride = dimension * MemoryLayout<Float>.size
+        guard data.count >= stride, data.count % stride == 0 else { return [] }
         let flat: [Float] = data.withUnsafeBytes { raw in Array(raw.bindMemory(to: Float.self)) }
         let n = min(flat.count / dimension, limit)
-        guard n >= 1 else { return nil }
         return (0..<n).map { Array(flat[($0 * dimension)..<(($0 + 1) * dimension)]) }
     }
 
-    private static func save(_ templates: [[Float]], account: String, limit: Int) -> Bool {
-        let valid = templates.filter { $0.count == dimension }
-        guard !valid.isEmpty, valid.count <= limit else { return false }
-        return KeychainStore.save(encode(valid), service: service, account: account)
+    private static func migrateLegacyIfNeeded() {
+        guard let data = KeychainStore.load(service: service, account: legacyAccount) else { return }
+        let legacy = decodeMany(data, limit: 2)
+        if let first = legacy.first, KeychainStore.load(service: service, account: account(for: .phone1)) == nil {
+            _ = KeychainStore.save(encode(first), service: service, account: account(for: .phone1))
+        }
+        if legacy.count > 1, KeychainStore.load(service: service, account: account(for: .phone2)) == nil {
+            _ = KeychainStore.save(encode(legacy[1]), service: service, account: account(for: .phone2))
+        }
+        KeychainStore.delete(service: service, account: legacyAccount)
     }
 
-    static func savePhoneTemplates(_ templates: [[Float]]) -> Bool {
-        save(templates, account: account, limit: maxPhoneTemplates)
+    static func loadTemplate(slot: Slot) -> [Float]? {
+        migrateLegacyIfNeeded()
+        return decodeSingle(KeychainStore.load(service: service, account: account(for: slot)))
     }
 
-    static func loadPhoneTemplates() -> [[Float]]? {
-        decode(KeychainStore.load(service: service, account: account), limit: maxPhoneTemplates)
+    static func saveTemplate(_ embedding: [Float], slot: Slot) -> Bool {
+        migrateLegacyIfNeeded()
+        guard embedding.count == dimension else { return false }
+        return KeychainStore.save(encode(embedding), service: service, account: account(for: slot))
     }
 
-    static func saveHeadsetTemplate(_ embedding: [Float]) -> Bool {
-        save([embedding], account: headsetAccount, limit: maxHeadsetTemplates)
-    }
-
-    static func loadHeadsetTemplates() -> [[Float]]? {
-        decode(KeychainStore.load(service: service, account: headsetAccount), limit: maxHeadsetTemplates)
-    }
-
-    /// Combined templates for matching/adaptation: phone slots first, then the headset slot.
     static func loadTemplates() -> [[Float]]? {
-        var all = loadPhoneTemplates() ?? []
-        if let headset = loadHeadsetTemplates() { all.append(contentsOf: headset) }
+        migrateLegacyIfNeeded()
+        let all = Slot.allCases.compactMap { decodeSingle(KeychainStore.load(service: service, account: account(for: $0))) }
         return all.isEmpty ? nil : all
     }
 
-    static func addTemplate(_ embedding: [Float], isHeadsetInput: Bool) -> [[Float]]? {
-        guard embedding.count == dimension else { return nil }
-        if isHeadsetInput {
-            guard loadHeadsetTemplates() == nil, saveHeadsetTemplate(embedding) else { return nil }
-        } else {
-            var phone = loadPhoneTemplates() ?? []
-            guard phone.count < maxPhoneTemplates else { return nil }
-            phone.append(embedding)
-            guard savePhoneTemplates(phone) else { return nil }
-        }
-        return loadTemplates()
+    static func filledSlots() -> [Slot] {
+        migrateLegacyIfNeeded()
+        return Slot.allCases.filter { decodeSingle(KeychainStore.load(service: service, account: account(for: $0))) != nil }
     }
 
     @discardableResult
     static func updateTemplate(at index: Int, embedding: [Float]) -> Bool {
+        migrateLegacyIfNeeded()
         guard embedding.count == dimension else { return false }
-        var phone = loadPhoneTemplates() ?? []
-        if index < phone.count {
-            phone[index] = embedding
-            return savePhoneTemplates(phone)
-        }
-        let hi = index - phone.count
-        let headset = loadHeadsetTemplates() ?? []
-        guard hi >= 0, hi < headset.count else { return false }
-        return saveHeadsetTemplate(embedding)
-    }
-
-    // Legacy helpers kept for compatibility.
-    static func saveTemplates(_ templates: [[Float]]) -> Bool {
-        savePhoneTemplates(Array(templates.prefix(maxPhoneTemplates)))
-    }
-
-    static func save(_ embedding: [Float]) -> Bool {
-        savePhoneTemplates([embedding])
-    }
-
-    static func load() -> [Float]? {
-        loadTemplates()?.first
-    }
-
-    static func deleteHeadsetTemplate() {
-        KeychainStore.delete(service: service, account: headsetAccount)
+        let slots = Slot.allCases.filter { decodeSingle(KeychainStore.load(service: service, account: account(for: $0))) != nil }
+        guard index >= 0, index < slots.count else { return false }
+        return KeychainStore.save(encode(embedding), service: service, account: account(for: slots[index]))
     }
 
     static func delete() {
-        KeychainStore.delete(service: service, account: account)
-        KeychainStore.delete(service: service, account: headsetAccount)
+        KeychainStore.delete(service: service, account: legacyAccount)
+        for slot in Slot.allCases {
+            KeychainStore.delete(service: service, account: account(for: slot))
+        }
     }
 
     static var hasVoiceprint: Bool {
