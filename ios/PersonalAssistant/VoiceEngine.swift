@@ -294,7 +294,19 @@ final class VoiceEngine {
         guard changed else { return }
         log.log("LOOP: prefer phone mic -> \(enabled)")
         guard isRunning(), !isAudioSuspended() else { return }
-        DispatchQueue.main.async { [weak self] in self?.applyPreferredInput() }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isRunning(), !self.isAudioSuspended() else { return }
+            let session = AVAudioSession.sharedInstance()
+            do {
+                try self.configureSessionCategory(session)
+            } catch {
+                self.log.log("LOOP: prefer phone mic session error \(error.localizedDescription)")
+                return
+            }
+            self.applyPreferredInput()
+            self.refreshBTInputActive()
+            self.scheduleEngineRestart(reason: "prefer phone mic \(enabled)")
+        }
     }
 
     func hasInFlightTurn() -> Bool {
@@ -468,9 +480,8 @@ final class VoiceEngine {
         }
         let session = AVAudioSession.sharedInstance()
         do {
-            // Same voiceChat + VPIO path as listening so replay loudness/timbre matches live playback.
-            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
-            try session.setActive(true)
+            // Same session/VPIO policy as listening so replay loudness/timbre matches live playback.
+            try configureSessionCategory(session)
         } catch {
             log.log("REPLAY: playback session error \(error.localizedDescription)")
             return false
@@ -480,14 +491,9 @@ final class VoiceEngine {
         if !playbackPlayerAttached {
             playbackEngine.attach(playbackPlayer)
             playbackEngine.connect(playbackPlayer, to: playbackEngine.mainMixerNode, format: playbackFormat)
-            do {
-                try playbackEngine.inputNode.setVoiceProcessingEnabled(true)
-                log.log("REPLAY: playback voice processing enabled=\(playbackEngine.inputNode.isVoiceProcessingEnabled)")
-            } catch {
-                log.log("REPLAY: playback setVoiceProcessingEnabled error \(error.localizedDescription)")
-            }
             playbackPlayerAttached = true
         }
+        configureVoiceProcessing(playbackEngine.inputNode, enabled: !isHFPRoute(session.currentRoute), label: "REPLAY: ")
         playbackEngine.prepare()
         do {
             try playbackEngine.start()
@@ -904,11 +910,51 @@ final class VoiceEngine {
         setBTInputActive(active)
     }
 
+    private func isHFPRoute(_ route: AVAudioSessionRouteDescription) -> Bool {
+        route.inputs.contains { $0.portType == .bluetoothHFP } || route.outputs.contains { $0.portType == .bluetoothHFP }
+    }
+
+    private func hasBluetoothHeadset(_ session: AVAudioSession) -> Bool {
+        let route = session.currentRoute
+        if route.outputs.contains(where: { $0.portType == .bluetoothA2DP || $0.portType == .bluetoothHFP }) { return true }
+        if route.inputs.contains(where: { $0.portType == .bluetoothHFP }) { return true }
+        return session.availableInputs?.contains { $0.portType == .bluetoothHFP } ?? false
+    }
+
+    // Phone mic + Bluetooth headset output: A2DP output needs mode .default without the HFP option;
+    // playAndRecord + .voiceChat + .allowBluetoothHFP forces output back to the built-in speaker once input is built-in.
+    private func configureSessionCategory(_ session: AVAudioSession) throws {
+        let phoneMicWithBT = isPreferBuiltInMic() && hasBluetoothHeadset(session)
+        if phoneMicWithBT {
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
+        } else {
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        }
+        try session.setActive(true)
+        log.log("LOOP: session category mode=\(phoneMicWithBT ? "default+a2dp" : "voiceChat+hfp") preferPhoneMic=\(isPreferBuiltInMic())")
+    }
+
+    // VPIO must be toggled with the engine stopped. On HFP routes it makes iOS renegotiate the HFP link,
+    // silencing playback and degrading mic audio on non-AirPods headsets (HUAWEI FreeBuds 5i observed); the headset does its own AEC.
+    private func configureVoiceProcessing(_ input: AVAudioInputNode, enabled: Bool, label: String = "LOOP: ") {
+        if input.isVoiceProcessingEnabled != enabled {
+            do {
+                try input.setVoiceProcessingEnabled(enabled)
+            } catch {
+                log.log("\(label)setVoiceProcessingEnabled(\(enabled)) error \(error.localizedDescription)")
+            }
+        }
+        if enabled {
+            input.isVoiceProcessingAGCEnabled = true
+            input.isVoiceProcessingBypassed = false
+        }
+        log.log("\(label)voice processing enabled=\(input.isVoiceProcessingEnabled) agc=\(input.isVoiceProcessingAGCEnabled) bypassed=\(input.isVoiceProcessingBypassed) vpioDesired=\(enabled)")
+    }
+
     private func applyPreferredInput() {
         let session = AVAudioSession.sharedInstance()
         let prefer = isPreferBuiltInMic()
-        let btInputAvailable = session.availableInputs?.contains { $0.portType == .bluetoothHFP } ?? false
-        if prefer && btInputAvailable {
+        if prefer && hasBluetoothHeadset(session) {
             guard let builtIn = session.availableInputs?.first(where: { $0.portType == .builtInMic }) else { return }
             if session.preferredInput?.uid == builtIn.uid { return }
             do {
@@ -927,8 +973,7 @@ final class VoiceEngine {
         removeEngineObservers()
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
-            try session.setActive(true)
+            try configureSessionCategory(session)
         } catch {
             setStartError("音频会话启动失败：\(error.localizedDescription)")
             log.log("LOOP: session error \(error.localizedDescription)")
@@ -972,14 +1017,7 @@ final class VoiceEngine {
         }
         engine.disconnectNodeOutput(player)
         engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
-        do {
-            try engine.inputNode.setVoiceProcessingEnabled(true)
-            engine.inputNode.isVoiceProcessingAGCEnabled = true
-            engine.inputNode.isVoiceProcessingBypassed = false
-            log.log("LOOP: voice processing enabled=\(engine.inputNode.isVoiceProcessingEnabled) agc=\(engine.inputNode.isVoiceProcessingAGCEnabled) bypassed=\(engine.inputNode.isVoiceProcessingBypassed)")
-        } catch {
-            log.log("LOOP: setVoiceProcessingEnabled error \(error.localizedDescription)")
-        }
+        configureVoiceProcessing(engine.inputNode, enabled: !isHFPRoute(session.currentRoute))
         return configureTapAndStart(prefix: prefix)
     }
 
@@ -1062,6 +1100,7 @@ final class VoiceEngine {
             self?.converterSrcRate = 0
             self?.agcGain = 1.0
         }
+        configureVoiceProcessing(engine.inputNode, enabled: !isHFPRoute(AVAudioSession.sharedInstance().currentRoute))
         if configureTapAndStart(prefix: "restart#\(restartAttempts)") {
             log.log("LOOP: engine restarted, engine.isRunning=\(engine.isRunning)")
         }
@@ -1110,8 +1149,9 @@ final class VoiceEngine {
         refreshBTInputActive()
         applyPreferredInput()
         guard isRunning(), !isAudioSuspended(), getState() != .suspended else { return }
-        if reason == .oldDeviceUnavailable || reason == .newDeviceAvailable || reason == .routeConfigurationChange {
-            scheduleEngineRestart(reason: "route change \(reason.rawValue)")
+        let vpioMismatch = engine.inputNode.isVoiceProcessingEnabled == isHFPRoute(session.currentRoute)
+        if reason == .oldDeviceUnavailable || reason == .newDeviceAvailable || reason == .routeConfigurationChange || vpioMismatch {
+            scheduleEngineRestart(reason: vpioMismatch ? "route change \(reason.rawValue) vpio" : "route change \(reason.rawValue)")
         }
     }
 
