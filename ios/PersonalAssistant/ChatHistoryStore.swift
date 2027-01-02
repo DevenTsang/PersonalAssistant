@@ -35,6 +35,9 @@ enum ChatHistoryParser {
 }
 
 enum ChatHistoryStore {
+    // M1.7.31: shrink limit_turns on retry (large sessions stall the server-side GET) and log per-attempt timing.
+    private static let attemptLimits = [50, 12, 4]
+
     static func fetch(baseURL: String, cookie: String, userId: String, sessionId: String, log: AppLog) async -> ChatHistoryResult? {
         let base = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let encoded = userId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? userId
@@ -43,31 +46,37 @@ enum ChatHistoryStore {
             log.log("HISTORY: empty fixed sessionId")
             return nil
         }
-        guard let url = URL(string: base + "/apps/Personal_Assistant/users/\(encoded)/sessions/\(sid)?view=compact&limit_turns=50") else {
-            log.log("HISTORY: invalid session URL")
-            return nil
-        }
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 10
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue(cookie, forHTTPHeaderField: "Cookie")
-        // M1.7.30: one retry (1 s) for transient network drops (e.g. -1005 on IPv6-only path).
-        for attempt in 0..<2 {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 30
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+        for (attempt, limit) in attemptLimits.enumerated() {
+            guard let url = URL(string: base + "/apps/Personal_Assistant/users/\(encoded)/sessions/\(sid)?view=compact&limit_turns=\(limit)") else {
+                log.log("HISTORY: invalid session URL")
+                return nil
+            }
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.timeoutInterval = 20
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+            let t0 = Date()
             do {
-                let (data, response) = try await URLSession.shared.data(for: req)
+                let (data, response) = try await session.data(for: req)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-                log.log("HISTORY: GET session HTTP \(status) user=\(userId) sessionId=\(sid.prefix(12))… attempt=\(attempt + 1)")
+                let ms = Int(Date().timeIntervalSince(t0) * 1000)
+                log.log("HISTORY: GET session HTTP \(status) bytes=\(data.count) ms=\(ms) limit=\(limit) attempt=\(attempt + 1) sessionId=\(sid.prefix(12))…")
                 if status == 404 {
                     log.log("HISTORY: fixed session not created yet")
                     return nil
                 }
-                if status != 200 {
-                    if attempt == 0 {
+                guard status == 200 else {
+                    if attempt + 1 < attemptLimits.count, !Task.isCancelled {
                         try? await Task.sleep(nanoseconds: 1_000_000_000)
                         continue
                     }
-                    return nil
+                    break
                 }
                 guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let events = obj["events"] as? [[String: Any]] else {
@@ -79,14 +88,35 @@ enum ChatHistoryStore {
                 return ChatHistoryResult(sessionId: sid, turns: turns)
             } catch {
                 let ns = error as NSError
-                log.log("HISTORY: fetch error \(ns.domain) \(ns.code) \(ns.localizedDescription) attempt=\(attempt + 1)")
-                if attempt == 0, !Task.isCancelled {
+                let ms = Int(Date().timeIntervalSince(t0) * 1000)
+                log.log("HISTORY: fetch error \(ns.domain) \(ns.code) \(ns.localizedDescription) ms=\(ms) limit=\(limit) attempt=\(attempt + 1)")
+                if attempt + 1 < attemptLimits.count, !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                     continue
                 }
-                return nil
+                break
             }
         }
+        await probeReachability(base: base, session: session, log: log)
         return nil
+    }
+
+    // M1.7.31 diagnostic: unauthenticated small GET to tell phone→platform transport health from session-endpoint health.
+    private static func probeReachability(base: String, session: URLSession, log: AppLog) async {
+        guard let url = URL(string: base + "/login") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 10
+        let t0 = Date()
+        do {
+            let (data, response) = try await session.data(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            log.log("HISTORY: probe /login HTTP \(status) bytes=\(data.count) ms=\(ms)")
+        } catch {
+            let ns = error as NSError
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            log.log("HISTORY: probe /login error \(ns.domain) \(ns.code) ms=\(ms)")
+        }
     }
 }
