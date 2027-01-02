@@ -34,11 +34,14 @@ struct FullScreenCloseButton: View {
 }
 
 struct MermaidSegmentView: View {
+    @EnvironmentObject var app: AppCoordinator
     let source: String
     @State private var showFullScreen = false
 
+    private static let inlineTheme = DiagramTheme(prefersDark: true)
+
     var body: some View {
-        MermaidView(source, spacing: .compact)
+        MermaidView(source, theme: Self.inlineTheme, spacing: .compact)
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .onTapGesture {
@@ -48,6 +51,38 @@ struct MermaidSegmentView: View {
                 MermaidFullScreenView(source: source)
                     .presentationBackground(.clear)
             }
+            .task(id: source) {
+                logDiagnostics()
+            }
+    }
+
+    private func logDiagnostics() {
+        let head = String(source.prefix(80)).replacingOccurrences(of: "\n", with: "⏎")
+        guard let image = MermaidRenderer.image(source: source, theme: Self.inlineTheme, spacing: .compact) else {
+            app.log.log("MERMAID: len=\(source.count) image=nil head=\(head)")
+            return
+        }
+        let stats = Self.imageStats(image)
+        let png = image.pngData()?.count ?? 0
+        app.log.log(String(format: "MERMAID: len=%d image=%.0fx%.0f scale=%.0f cover=%.1f%% lum=%.0f png=%d head=%@", source.count, image.size.width, image.size.height, image.scale, stats.cover * 100, stats.lum, png, head))
+    }
+
+    private static func imageStats(_ image: UIImage) -> (cover: Double, lum: Double) {
+        let n = 48
+        var buf = [UInt8](repeating: 0, count: n * n * 4)
+        guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: &buf, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let cg = image.cgImage else { return (0, 0) }
+        ctx.interpolationQuality = .low
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: n, height: n))
+        var counted = 0
+        var lumSum = 0.0
+        for i in stride(from: 0, to: buf.count, by: 4) where Int(buf[i + 3]) > 24 {
+            counted += 1
+            lumSum += 0.299 * Double(buf[i]) + 0.587 * Double(buf[i + 1]) + 0.114 * Double(buf[i + 2])
+        }
+        let total = n * n
+        return (Double(counted) / Double(total), counted > 0 ? lumSum / Double(counted) : 0)
     }
 }
 

@@ -158,8 +158,6 @@ final class VoiceEngine {
     private var ttsSynthDoneAll = true
     private var ttsStreamEnded = true
     private var ttsBufferSerial = 0
-    private var ttsPaused = false
-    private var ttsPauseToken = 0
     private var lastLoggedVoiceID: String?
     private var sysDiagLogged = false
     private let ttsRate: Float = 0.48
@@ -1584,6 +1582,7 @@ final class VoiceEngine {
         bargeVerifySamples = []
         let prefillDur = Double(speakingRing.count) / 16000.0
         log.log(String(format: "BARGE_CAND: in=%.1f dB floor=%.1f thr=%.1f vadMs=%d elapsed=%.2fs prefill=%.2fs", db, floorDb, thresholdDb, bargeSpeechMs, elapsed, prefillDur))
+        // M1.7.30: verify owner while playback continues; pause only after owner is confirmed (stopSpeech).
         if isVoiceprintDisabled() {
             bargeConfirming = false
             bargeAwaitingResult = false
@@ -1597,7 +1596,6 @@ final class VoiceEngine {
             transition(to: .listening, reason: "barge-in confirmed")
             return
         }
-        pauseTTSForBargeConfirm(token: bargeToken)
     }
 
     // audioQueue -> bargeQueue: CAM++ owner verification on post-trigger audio only (prefill is kept for ASR refeed).
@@ -1664,7 +1662,7 @@ final class VoiceEngine {
             self.bargeConfirmSilenceMs = 0
             self.bargeSpeechMs = 0
             self.bargeCooldownUntil = Date().addingTimeInterval(self.bargeRejectCooldown)
-            self.resumeTTSAfterBargeReject(token: token)
+            self.log.log(String(format: "BARGE_REJECT: non-owner score=%.3f, continue playback", score))
         }
     }
 
@@ -1680,38 +1678,7 @@ final class VoiceEngine {
             self.bargeConfirmSilenceMs = 0
             self.bargeSpeechMs = 0
             self.bargeCooldownUntil = Date().addingTimeInterval(self.bargeRejectCooldown)
-        }
-        resumeTTSAfterBargeReject(token: token)
-    }
-
-    // ttsQueue: pause without dropping scheduled buffers or cancelling SSE.
-    private func pauseTTSForBargeConfirm(token: Int) {
-        ttsQueue.async { [weak self] in
-            guard let self else { return }
-            let gen = self.getActiveTTSGen()
-            guard gen != 0, !self.isPlaybackOnly(), !self.ttsPaused else { return }
-            self.ttsPaused = true
-            self.ttsPauseToken = token
-            if self.engine.isRunning {
-                self.player.pause()
-            }
-            self.log.log("TTS: paused for barge-in confirm gen=\(gen) token=\(token)")
-        }
-    }
-
-    private func resumeTTSAfterBargeReject(token: Int) {
-        ttsQueue.async { [weak self] in
-            guard let self else { return }
-            guard self.ttsPaused, self.ttsPauseToken == token else { return }
-            self.ttsPaused = false
-            self.ttsPauseToken = 0
-            let gen = self.getActiveTTSGen()
-            guard gen != 0 else { return }
-            if self.engine.isRunning {
-                self.player.play()
-            }
-            self.log.log("BARGE_RESUME: TTS resumed gen=\(gen) state=\(self.getState().rawValue)")
-            self.checkPlaybackFinished(gen: gen)
+            self.log.log("BARGE_REJECT: no owner match, continue playback")
         }
     }
 
@@ -2240,8 +2207,6 @@ final class VoiceEngine {
             self.ttsOutstanding = 0
             self.ttsSynthDoneAll = false
             self.ttsStreamEnded = false
-            self.ttsPaused = false
-            self.ttsPauseToken = 0
             self.ttsBufferSerial += 1
             self.startNextChunk(gen: gen)
         }
@@ -2348,7 +2313,7 @@ final class VoiceEngine {
         let playbackOnly = isPlaybackOnly()
         let node = playbackOnly ? playbackPlayer : player
         let isEngineRunning = playbackOnly ? playbackEngine.isRunning : engine.isRunning
-        if isEngineRunning && !ttsPaused {
+        if isEngineRunning {
             node.play()
         }
         ttsOutstanding += 1
@@ -2366,7 +2331,6 @@ final class VoiceEngine {
 
     private func checkPlaybackFinished(gen: Int) {
         guard getActiveTTSGen() == gen else { return }
-        guard !ttsPaused else { return }
         guard ttsStreamEnded, ttsSynthDoneAll, ttsOutstanding == 0 else { return }
         log.log("TTS: playback finished")
         let wasPlaybackOnly = isPlaybackOnly()
@@ -2393,8 +2357,6 @@ final class VoiceEngine {
             self.ttsOutstanding = 0
             self.ttsSynthDoneAll = true
             self.ttsStreamEnded = true
-            self.ttsPaused = false
-            self.ttsPauseToken = 0
             self.ttsBufferSerial += 1
             if active {
                 _ = self.synth.stopSpeaking(at: .immediate)

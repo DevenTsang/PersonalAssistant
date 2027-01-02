@@ -103,6 +103,14 @@ final class AppCoordinator: ObservableObject {
         self.auth = SessionAuth(log: log)
         self.engine = VoiceEngine(log: log)
         self.logServer = LogHTTPServer(log: log)
+        logServer.turnsProvider = { [weak self] in
+            DispatchQueue.main.sync {
+                guard let self else { return [] }
+                return MainActor.assumeIsolated {
+                    self.turns.map { ["role": $0.role == .user ? "user" : "assistant", "text": $0.text] }
+                }
+            }
+        }
         // Fresh install: clear any surviving Keychain/WKWebView session so the app starts at the Keycloak login gate.
         // Upgrades from earlier builds have other pa.* preferences, so never treat them as fresh installs.
         let hasExistingAppData = defaults.dictionaryRepresentation().keys.contains {

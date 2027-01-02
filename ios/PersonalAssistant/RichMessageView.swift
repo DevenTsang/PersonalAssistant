@@ -191,8 +191,10 @@ enum RichMarkdownTheme {
 }
 
 struct RichMessageView: View {
+    @EnvironmentObject var app: AppCoordinator
     let text: String
     var onReplay: (() -> Void)? = nil
+    @State private var lastRichLog = ""
 
     private var segments: [RichSegment] {
         RichMessageParser.parse(text)
@@ -211,6 +213,24 @@ struct RichMessageView: View {
                 }
             }
         }
+        .task(id: text) {
+            logSegmentDiagnostics()
+        }
+    }
+
+    private func logSegmentDiagnostics() {
+        let segs = segments
+        var hasDiagram = false
+        let sig = segs.map { seg -> String in
+            switch seg {
+            case .prose(let s): return "prose(\(s.count))"
+            case .mermaid(let s): hasDiagram = true; return "mermaid(\(s.count))"
+            case .infographic(let s, _): hasDiagram = true; return "infographic(\(s.count))"
+            }
+        }.joined(separator: ",")
+        guard sig != lastRichLog, lastRichLog.isEmpty || hasDiagram else { return }
+        lastRichLog = sig
+        app.log.log("RICH: len=\(text.count) segments=[\(sig)]")
     }
 
     @ViewBuilder

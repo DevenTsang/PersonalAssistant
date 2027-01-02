@@ -8,6 +8,7 @@ final class LogHTTPServer {
     private let queue = DispatchQueue(label: "com.deven.personalassistant.log.http")
     private var listener: NWListener?
     private(set) var isRunning = false
+    var turnsProvider: (() -> [[String: Any]])?
 
     init(log: AppLog, port: UInt16 = 8787) {
         self.log = log
@@ -75,10 +76,17 @@ final class LogHTTPServer {
             <!doctype html><meta charset="utf-8"><title>PersonalAssistant Logs</title>
             <h3>PersonalAssistant Logs</h3>
             <p><a href="/latest">下载最新日志 (/latest)</a></p>
+            <p><a href="/turns">当前对话原文 (/turns)</a></p>
             <ul>\(rows)</ul>
             <p>Files App: 我的 iPhone → PersonalAssistant → Logs</p>
             """
             send(connection, status: "200 OK", type: "text/html; charset=utf-8", body: Data(html.utf8), attachment: false)
+            return
+        }
+        if path == "/turns" {
+            let turns = turnsProvider?() ?? []
+            let data = (try? JSONSerialization.data(withJSONObject: turns, options: [.prettyPrinted, .sortedKeys])) ?? Data("[]".utf8)
+            send(connection, status: "200 OK", type: "application/json; charset=utf-8", body: data, attachment: false)
             return
         }
         if path == "/latest" {
