@@ -52,27 +52,41 @@ enum ChatHistoryStore {
         req.timeoutInterval = 10
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue(cookie, forHTTPHeaderField: "Cookie")
-        do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-            log.log("HISTORY: GET session HTTP \(status) user=\(userId) sessionId=\(sid.prefix(12))…")
-            if status == 404 {
-                log.log("HISTORY: fixed session not created yet")
+        // M1.7.30: one retry (1 s) for transient network drops (e.g. -1005 on IPv6-only path).
+        for attempt in 0..<2 {
+            do {
+                let (data, response) = try await URLSession.shared.data(for: req)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+                log.log("HISTORY: GET session HTTP \(status) user=\(userId) sessionId=\(sid.prefix(12))… attempt=\(attempt + 1)")
+                if status == 404 {
+                    log.log("HISTORY: fixed session not created yet")
+                    return nil
+                }
+                if status != 200 {
+                    if attempt == 0 {
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        continue
+                    }
+                    return nil
+                }
+                guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let events = obj["events"] as? [[String: Any]] else {
+                    log.log("HISTORY: invalid session payload")
+                    return nil
+                }
+                let turns = ChatHistoryParser.turns(from: events)
+                log.log("HISTORY: parsed events=\(events.count) turns=\(turns.count)")
+                return ChatHistoryResult(sessionId: sid, turns: turns)
+            } catch {
+                let ns = error as NSError
+                log.log("HISTORY: fetch error \(ns.domain) \(ns.code) \(ns.localizedDescription) attempt=\(attempt + 1)")
+                if attempt == 0, !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    continue
+                }
                 return nil
             }
-            guard status == 200 else { return nil }
-            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let events = obj["events"] as? [[String: Any]] else {
-                log.log("HISTORY: invalid session payload")
-                return nil
-            }
-            let turns = ChatHistoryParser.turns(from: events)
-            log.log("HISTORY: parsed events=\(events.count) turns=\(turns.count)")
-            return ChatHistoryResult(sessionId: sid, turns: turns)
-        } catch {
-            let ns = error as NSError
-            log.log("HISTORY: fetch error \(ns.domain) \(ns.code) \(ns.localizedDescription)")
-            return nil
         }
+        return nil
     }
 }

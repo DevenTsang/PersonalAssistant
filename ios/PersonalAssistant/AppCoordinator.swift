@@ -361,7 +361,8 @@ final class AppCoordinator: ObservableObject {
         defer { isRestoringHistory = false }
         log.log("HISTORY: restore requested sessionId=\(sid.prefix(12))…")
         guard let result = await ChatHistoryStore.fetch(baseURL: Self.baseURL, cookie: auth.cookieHeader, userId: currentUserId, sessionId: sid, log: log) else {
-            log.log("HISTORY: restore failed or empty")
+            log.log("HISTORY: restore failed or empty (will retry on next active)")
+            didRestoreHistory = false
             return
         }
         guard !result.turns.isEmpty else { return }
@@ -408,6 +409,7 @@ final class AppCoordinator: ObservableObject {
                 await ensureIdentityReady()
                 await applySystemSettings()
                 await startVoiceIfReady()
+                await restoreHistoryIfNeeded()
             }
         case .background:
             appActive = false
